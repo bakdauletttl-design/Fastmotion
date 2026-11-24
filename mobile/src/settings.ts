@@ -4,7 +4,14 @@ import { Platform } from "react-native";
 import { Lang, setLang } from "./i18n";
 import { applyTheme, ThemeId, THEMES } from "./ui";
 
-export type Settings = { theme: ThemeId; lang: Lang | "auto" };
+export type Settings = {
+  theme: ThemeId; lang: Lang | "auto";
+  // профиль и настройки, пока хранятся на этом устройстве
+  avatar?: string | null; nickname?: string | null; bio?: string | null;
+  notify?: { clips: boolean; live: boolean; telegram: boolean; news: boolean; sound: boolean };
+  privacy?: { topClippers: boolean; publicProfile: boolean; showChannels: boolean };
+  data?: { quality: "auto" | "720" | "1080"; wifiOnly: boolean; autoplay: boolean };
+};
 const KEY = "hypecut_settings";
 let current: Settings = { theme: "emerald", lang: "auto" };
 

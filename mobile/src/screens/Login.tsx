@@ -1,7 +1,7 @@
 import * as AppleAuthentication from "expo-apple-authentication";
 import { GoogleSignin, isSuccessResponse } from "@react-native-google-signin/google-signin";
 import React, { useEffect, useState } from "react";
-import { Alert, Linking, Platform, View } from "react-native";
+import { Alert, ImageBackground, Linking, Platform, View } from "react-native";
 import { api, DEMO, Me, setToken } from "../api";
 import { API_URL, DEV_LOGIN, GOOGLE_IOS_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from "../config";
 import { Button, c, H1, P, Screen, Tag } from "../ui";
@@ -67,11 +67,14 @@ export default function Login({ onLogin }: { onLogin: (me: Me) => void }) {
           )}
         </P>
         <View style={{ flexDirection: "row", gap: 8, marginTop: 28 }}>
-          {[[L("ЧАТ x6", "CHAT x6"), "#1f6b4f", 0], [L("ЗВУК", "AUDIO"), "#4b2c6b", 22], [L("ХАЙП", "HYPE"), "#6b4a1f", 0]].map(([t, col, top]) => (
-            <View key={t as string} style={{ flex: 1, aspectRatio: 9 / 12, marginTop: top as number, borderRadius: 18,
-                                             backgroundColor: col as string, padding: 9, opacity: 0.9 }}>
+          {/* фото: файлы assets/welcome/1-3.jpg, их можно заменить своими */}
+          {([[L("ЧАТ x6", "CHAT x6"), require("../../assets/welcome/1.jpg"), 0],
+             [L("ЗВУК", "AUDIO"), require("../../assets/welcome/2.jpg"), 22],
+             [L("ХАЙП", "HYPE"), require("../../assets/welcome/3.jpg"), 0]] as [string, number, number][]).map(([t, img, top]) => (
+            <ImageBackground key={t} source={img} resizeMode="cover" imageStyle={{ borderRadius: 18 }}
+                             style={{ flex: 1, aspectRatio: 9 / 12, marginTop: top, borderRadius: 18, padding: 9, overflow: "hidden" }}>
               <Tag>{t}</Tag>
-            </View>
+            </ImageBackground>
           ))}
         </View>
       </View>
