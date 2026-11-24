@@ -240,6 +240,30 @@ function Avatar({ me, size }: { me: Me; size: number }) {
   );
 }
 
+// Баннер за аватаркой: готовые картинки или своё фото
+const BANNERS: Record<string, number> = {
+  p1: require("../../assets/welcome/1.jpg"), p2: require("../../assets/welcome/2.jpg"), p3: require("../../assets/welcome/3.jpg"),
+};
+function Banner({ height, onPress }: { height: number; onPress?: () => void }) {
+  const b = getSettings().banner ?? "accent";
+  const src = BANNERS[b] ?? (b !== "accent" ? { uri: b } : null);
+  return (
+    <Pressable onPress={onPress} style={{ height, borderRadius: 22, backgroundColor: c.accent, overflow: "hidden" }}>
+      {src ? <Image source={src as any} resizeMode="cover" style={{ position: "absolute", width: "100%", height: "100%" }} /> : (
+        <>
+          <View style={{ position: "absolute", width: 220, height: 220, borderRadius: 110, backgroundColor: "rgba(255,255,255,0.18)", right: -60, top: -110 }} />
+          <View style={{ position: "absolute", width: 160, height: 160, borderRadius: 80, backgroundColor: "rgba(0,0,0,0.16)", left: -40, bottom: -90 }} />
+        </>
+      )}
+      {onPress ? (
+        <View style={{ position: "absolute", left: 12, top: 12, width: 32, height: 32, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.35)", alignItems: "center", justifyContent: "center" }}>
+          <Icon name="camera-outline" size={17} color="#fff" />
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
 const DEF_NOTIFY = { clips: true, live: true, telegram: true, news: false, sound: true };
 const DEF_PRIVACY = { topClippers: true, publicProfile: true, showChannels: false };
 const DEF_DATA: NonNullable<Settings["data"]> = { quality: "auto", wifiOnly: false, autoplay: true };
@@ -317,6 +341,29 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
           <Pressable onPress={pickPhoto}><P style={{ color: c.accent, fontWeight: "700" }}>{L("Сменить фото", "Change photo", "Фотоны ауыстыру")}</P></Pressable>
           {st.avatar ? <Pressable onPress={() => set({ avatar: null })}><P dim style={{ fontWeight: "700" }}>{L("Убрать", "Remove", "Алып тастау")}</P></Pressable> : null}
         </View>
+      </View>
+      <P dim style={{ fontSize: 13 }}>{L("Баннер", "Banner", "Баннер")}</P>
+      <Banner height={110} />
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        {(["accent", "p1", "p2", "p3"] as const).map((id) => {
+          const on = (st.banner ?? "accent") === id;
+          return (
+            <Pressable key={id} onPress={() => set({ banner: id })} style={{ flex: 1, height: 52, borderRadius: 12, overflow: "hidden", backgroundColor: c.accent,
+                                                                         borderWidth: 2, borderColor: on ? c.fg : "transparent" }}>
+              {BANNERS[id] ? <Image source={BANNERS[id] as any} style={{ width: "100%", height: "100%" }} /> : null}
+            </Pressable>
+          );
+        })}
+        <Pressable onPress={async () => {
+          try {
+            const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsEditing: true, aspect: [3, 1], quality: 0.6 });
+            if (!r.canceled && r.assets[0]) await set({ banner: r.assets[0].uri });
+          } catch {}
+        }} style={{ flex: 1, height: 52, borderRadius: 12, backgroundColor: c.raised, alignItems: "center", justifyContent: "center",
+                    borderWidth: 2, borderColor: st.banner && !["accent", "p1", "p2", "p3"].includes(st.banner) ? c.fg : "transparent" }}>
+          <Icon name="image-outline" size={20} color={c.fg} />
+          <P style={{ fontSize: 10, fontWeight: "700" }}>{L("Своё", "Own", "Өзім")}</P>
+        </Pressable>
       </View>
       <P dim style={{ fontSize: 13 }}>{L("Имя", "Name", "Аты")}</P>
       <TextInput style={s.input} value={nick} onChangeText={setNick} maxLength={40} placeholder={L("Как тебя зовут", "Your name")} placeholderTextColor={c.dim} />
@@ -476,9 +523,8 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
     <ScrollView contentContainerStyle={{ gap: 18, paddingBottom: 32 }}>
       {/* шапка: обложка, фото, имя */}
       <View>
-        <View style={{ height: 110, borderRadius: 22, backgroundColor: c.accent, overflow: "hidden" }}>
-          <View style={{ position: "absolute", width: 220, height: 220, borderRadius: 110, backgroundColor: "rgba(255,255,255,0.18)", right: -60, top: -110 }} />
-          <View style={{ position: "absolute", width: 160, height: 160, borderRadius: 80, backgroundColor: "rgba(0,0,0,0.16)", left: -40, bottom: -90 }} />
+        <View>
+          <Banner height={130} onPress={() => setOpen("profile")} />
           <View style={{ position: "absolute", right: 14, top: 12, flexDirection: "row", gap: 6, alignItems: "center", backgroundColor: "rgba(0,0,0,0.28)", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }}>
             <Icon name="flash" size={13} color="#fff" />
             <P style={{ color: "#fff", fontSize: 12, fontWeight: "800" }}>{me.plan?.title ?? "Free"}</P>

@@ -8,6 +8,7 @@ export type Settings = {
   theme: ThemeId; lang: Lang | "auto";
   // профиль и настройки, пока хранятся на этом устройстве
   avatar?: string | null; nickname?: string | null; bio?: string | null;
+  banner?: string | null; // "accent" | "p1".."p3" (готовые картинки) | своё фото (uri)
   notify?: { clips: boolean; live: boolean; telegram: boolean; news: boolean; sound: boolean };
   privacy?: { topClippers: boolean; publicProfile: boolean; showChannels: boolean };
   data?: { quality: "auto" | "720" | "1080"; wifiOnly: boolean; autoplay: boolean };
