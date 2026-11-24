@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Alert, Image, Linking, Modal, Platform, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
+import { Alert, Animated, Image, Linking, Modal, Platform, Pressable, ScrollView, Share, Switch, TextInput, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { getSettings, saveSettings, Settings } from "../settings";
 import { api, Me, setToken, Speed } from "../api";
@@ -149,7 +149,27 @@ function SpeedCard() {
   );
 }
 
-type Section = "profile" | "accounts" | "author" | "look" | "lang" | "notify" | "privacy" | "data" | "devices" | "gift" | "wish" | "help" | "legal" | "streamers";
+type Section = "profile" | "accounts" | "author" | "look" | "lang" | "notify" | "privacy" | "invite" | "wish" | "help" | "legal" | "streamers";
+
+// Пульсирующая красная точка «в эфире»
+function LiveDot({ on }: { on: boolean }) {
+  const a = React.useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (!on) return;
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(a, { toValue: 0.25, duration: 700, useNativeDriver: Platform.OS !== "web" }),
+      Animated.timing(a, { toValue: 1, duration: 700, useNativeDriver: Platform.OS !== "web" }),
+    ]));
+    loop.start();
+    return () => loop.stop();
+  }, [on]);
+  return <Animated.View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: on ? "#FF3B30" : c.dim, opacity: on ? a : 0.5 }} />;
+}
+
+const plural = (n: number, one: string, few: string, many: string) => {
+  const m10 = n % 10, m100 = n % 100;
+  return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? few : many;
+};
 
 // Строка списка настроек: цветной значок слева, как в Telegram
 function Row({ icon, color, title, value, onPress, first }: { icon: IconName; color: string; title: string; value?: string; onPress: () => void; first?: boolean }) {
@@ -388,17 +408,14 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
     </Sub>
   );
   if (open === "privacy") sub = (
-    <Sub title={L("Конфиденциальность", "Privacy", "Құпиялылық")} onClose={close}>
+    <Sub title={L("Конфиденциальность и данные", "Privacy and data", "Құпиялылық")} onClose={close}>
       <Group>
         <Toggle title={L("Открытый профиль", "Public profile")} sub={L("Другие видят твои посты в Сообществе", "Others can see your posts in Community")} value={privacy.publicProfile} onChange={(v) => set({ privacy: { ...privacy, publicProfile: v } })} />
         <Toggle title={L("Участвовать в «Топ клипперов»", "Show me in Top clippers")} value={privacy.topClippers} onChange={(v) => set({ privacy: { ...privacy, topClippers: v } })} />
         <Toggle title={L("Показывать мои каналы", "Show my channels")} value={privacy.showChannels} onChange={(v) => set({ privacy: { ...privacy, showChannels: v } })} />
       </Group>
-      <Row icon="document-lock-outline" color="#5E5CE6" title={L("Политика конфиденциальности", "Privacy policy")} onPress={() => Linking.openURL(`${API_URL}/privacy`)} />
-    </Sub>
-  );
-  if (open === "data") sub = (
-    <Sub title={L("Данные и память", "Data and storage", "Деректер және жад")} onClose={close}>
+      <Group><Row icon="document-lock-outline" color="#5E5CE6" title={L("Политика конфиденциальности", "Privacy policy")} onPress={() => Linking.openURL(`${API_URL}/privacy`)} /></Group>
+      <P style={{ fontWeight: "800", fontSize: 16, marginTop: 8 }}>{L("Данные и память", "Data and storage", "Деректер және жад")}</P>
       <P dim style={{ fontSize: 13 }}>{L("Качество просмотра", "Playback quality")}</P>
       <Chips items={[{ id: "auto", title: L("Авто", "Auto") }, { id: "720", title: "720p" }, { id: "1080", title: "1080p" }]} value={data.quality}
              onChange={(q) => set({ data: { ...data, quality: q as "auto" | "720" | "1080" } })} />
@@ -410,10 +427,7 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
         <P style={{ fontWeight: "700" }}>{L("Где лежат клипы", "Where clips are kept")}</P>
         <P dim style={{ fontSize: 13 }}>{L("Клипы хранятся на сервере 3 дня, любимые ❤️ дольше. Проекты монтажа лежат на этом устройстве.", "Clips are kept on the server for 3 days, favorites ❤️ longer. Edit projects are stored on this device.")}</P>
       </View>
-    </Sub>
-  );
-  if (open === "devices") sub = (
-    <Sub title={L("Устройства", "Devices", "Құрылғылар")} onClose={close}>
+      <P style={{ fontWeight: "800", fontSize: 16, marginTop: 8 }}>{L("Устройства", "Devices", "Құрылғылар")}</P>
       <Group>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14 }}>
           <Icon name={Platform.OS === "web" ? "desktop-outline" : "phone-portrait-outline"} size={26} color={c.accent} />
@@ -426,14 +440,23 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
       <Button title={L("Выйти на этом устройстве", "Log out on this device")} kind="outline" onPress={logout} />
     </Sub>
   );
-  if (open === "gift") sub = (
-    <Sub title={L("Отправить подарок", "Send a gift", "Сыйлық жіберу")} onClose={close}>
-      <View style={[s.card, { alignItems: "center", gap: 10, paddingVertical: 28, borderWidth: 1, borderColor: c.accent }]}>
-        <P style={{ fontSize: 48 }}>🎁</P>
-        <P style={{ fontWeight: "800", fontSize: 18, textAlign: "center" }}>{L("Подари HypeCut другу", "Gift HypeCut to a friend")}</P>
-        <P dim style={{ textAlign: "center" }}>{L("Месяц Creator или Pro другу-стримеру. Скоро появится.", "A month of Creator or Pro for a streamer friend. Coming soon.")}</P>
-        <Tag>{L("Скоро", "Soon")}</Tag>
+  const inviteLink = `https://t.me/HypeCut_bot?start=ref${me.id}`;
+  if (open === "invite") sub = (
+    <Sub title={L("Пригласить друга", "Invite a friend", "Досты шақыру")} onClose={close}>
+      <View style={[s.card, { alignItems: "center", gap: 10, paddingVertical: 24, borderWidth: 1, borderColor: c.accent }]}>
+        <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: c.accentDim, alignItems: "center", justifyContent: "center" }}>
+          <Icon name="people" size={32} color={c.accent} />
+        </View>
+        <P style={{ fontWeight: "900", fontSize: 20, textAlign: "center" }}>{L("+10 часов тебе и другу", "+10 hours for you and a friend", "Саған және досыңа +10 сағат")}</P>
+        <P dim style={{ textAlign: "center" }}>{L("Друг-стример подключает канал по твоей ссылке, и вы оба получаете 10 часов обработки.",
+                                                 "Your streamer friend connects a channel with your link, and you both get 10 processing hours.")}</P>
       </View>
+      <View style={[s.card, { flexDirection: "row", alignItems: "center", gap: 10 }]}>
+        <P style={{ flex: 1, fontSize: 13 }} numberOfLines={1}>{inviteLink}</P>
+      </View>
+      <Button icon="share-social-outline" title={L("Поделиться ссылкой", "Share link", "Сілтемемен бөлісу")}
+              onPress={() => Share.share({ message: L(`HypeCut сам режет лучшие моменты стрима. Держи +10 часов: ${inviteLink}`, `HypeCut clips the best stream moments by itself. Get +10 hours: ${inviteLink}`) }).catch(() => null)} />
+      <P dim style={{ fontSize: 12 }}>{L("В бете часы за приглашения начисляем вручную.", "During beta, invite hours are added manually.")}</P>
     </Sub>
   );
   if (open === "wish") sub = <Sub title={L("Пожелания", "Suggestions", "Ұсыныстар")} onClose={close}><Wish /></Sub>;
@@ -474,9 +497,13 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
         </View>
         {st.bio ? <P dim style={{ marginTop: 8, paddingHorizontal: 14 }}>{st.bio}</P> : null}
         <View style={{ flexDirection: "row", gap: 8, marginTop: 14 }}>
-          {([[me.channels.length, L("каналов", "channels")], [u?.clips_month ?? 0, L("клипов за 30 дн.", "clips / 30d")], [live.length, L("в эфире", "live now")]] as [number, string][]).map(([n, t]) => (
+          {([[me.channels.length, L("каналов", "channels"), false], [u?.clips_month ?? 0, L("клипов за 30 дн.", "clips / 30d"), false],
+             [live.length, L("в эфире", "live now"), true]] as [number, string, boolean][]).map(([n, t, isLive]) => (
             <View key={t} style={[s.card, { flex: 1, alignItems: "center", paddingVertical: 10 }]}>
-              <P style={{ fontSize: 20, fontWeight: "900" }}>{n}</P>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                {isLive ? <LiveDot on={n > 0} /> : null}
+                <P style={{ fontSize: 20, fontWeight: "900", color: isLive && n > 0 ? "#FF3B30" : c.fg }}>{n}</P>
+              </View>
               <P dim style={{ fontSize: 11 }}>{t}</P>
             </View>
           ))}
@@ -495,17 +522,39 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
           </View>
           {me.plan ? <Tag>{days} {L("дн.", "days")}</Tag> : null}
         </View>
-        {hl && (
-          <View style={{ gap: 6 }}>
-            <View style={s.row}>
-              <P dim style={{ fontSize: 13 }}>{L("Часы обработки", "Processing hours", "Өңдеу сағаты")}</P>
-              <P style={{ fontSize: 13, fontWeight: "700", color: hl.low ? "#FFB020" : c.fg }}>{String(hl.left).replace(".", ",")} / {hl.total} {L("ч", "h")}</P>
-            </View>
-            <View style={{ height: 8, borderRadius: 4, backgroundColor: c.bg, overflow: "hidden" }}>
-              <View style={{ height: 8, width: `${Math.min(100, (hl.used / hl.total) * 100)}%`, backgroundColor: hl.low ? "#FFB020" : c.accent }} />
-            </View>
+        {me.plan?.founder_usd != null && me.plan.price_usd ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: c.accentDim, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5, alignSelf: "flex-start" }}>
+            <Icon name="lock-closed" size={12} color={c.accent} />
+            <P style={{ fontSize: 12, fontWeight: "700", color: c.accent }}>
+              {L(`Цена основателя $${me.plan.founder_usd} зафиксирована`, `Founder price $${me.plan.founder_usd} locked`, `Негізін қалаушы бағасы $${me.plan.founder_usd}`)}
+            </P>
           </View>
-        )}
+        ) : null}
+        {hl && (() => {
+          // полоска заполняется по мере траты; жёлтая, когда осталось 5 ч и меньше, красная, когда часы кончились
+          const out = hl.left <= 0, low = !out && hl.left <= 5;
+          const color = out ? c.danger : low ? "#FFB020" : c.accent;
+          const used = String(Math.round(hl.used * 10) / 10).replace(".", ",");
+          return (
+            <View style={{ gap: 6 }}>
+              <View style={s.row}>
+                <P dim style={{ fontSize: 13 }}>{L("Часы обработки · использовано", "Processing hours · used", "Өңдеу сағаты · жұмсалды")}</P>
+                <P style={{ fontSize: 13, fontWeight: "800", color: out || low ? color : c.fg }}>{used} / {hl.total} {L("ч", "h")}</P>
+              </View>
+              <View style={{ height: 8, borderRadius: 4, backgroundColor: c.raised, overflow: "hidden" }}>
+                <View style={{ height: 8, width: `${Math.min(100, (hl.used / hl.total) * 100)}%`, backgroundColor: color }} />
+              </View>
+              <P dim style={{ fontSize: 12 }}>{out ? L("Часы закончились: новые видео ждут в очереди", "Out of hours: new videos are waiting")
+                : L(`Осталось ${String(hl.left).replace(".", ",")} ч`, `${hl.left} h left`, `${hl.left} сағ қалды`)}</P>
+              {(out || low) && (
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <Button style={{ flex: 1, height: 40 }} kind="outline" title={L("+ Часы", "+ Hours", "+ Сағат")} onPress={onPlans} />
+                  <Button style={{ flex: 1, height: 40 }} icon="rocket-outline" title={L("Улучшить", "Upgrade", "Жақсарту")} onPress={onPlans} />
+                </View>
+              )}
+            </View>
+          );
+        })()}
         <View style={s.row}>
           <P dim style={{ fontSize: 12 }}>{me.plan ? `${me.plan.height >= 1440 ? "2K" : `${me.plan.height}p`}${me.plan.watermark ? ` · ${L("водяной знак", "watermark")}` : ""} · ${L("до", "until")} ${until}` : ""}</P>
           <P style={{ color: c.accent, fontWeight: "800", fontSize: 13 }}>{L("Улучшить", "Upgrade", "Жақсарту")} ›</P>
@@ -515,7 +564,8 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
       <Group title={L("Аккаунт", "Account", "Аккаунт")}>
         <Row icon="person" color="#0A84FF" title={L("Мой профиль", "My profile", "Менің профилім")} value={display} onPress={() => setOpen("profile")} />
         <Row icon="link" color="#29A9EB" title={L("Подключённые аккаунты", "Linked accounts", "Қосылған аккаунттар")} value={me.telegram_linked ? "Telegram ✓" : undefined} onPress={() => setOpen("accounts")} />
-        <Row icon="stats-chart" color="#FF9F0A" title={L("Панель автора", "Creator dashboard", "Автор панелі")} value={`${u?.clips_month ?? 0} ${L("клипов", "clips")}`} onPress={() => setOpen("author")} />
+        <Row icon="stats-chart" color="#FF9F0A" title={L("Панель автора", "Creator dashboard", "Автор панелі")}
+             value={`${u?.clips_total ?? 0} ${L(plural(u?.clips_total ?? 0, "клип", "клипа", "клипов"), "clips")} · ${live.length ? L("в эфире", "live") : L("статистика", "stats")}`} onPress={() => setOpen("author")} />
         <Row icon="diamond" color="#30D158" title={L("Подписка и тариф", "Subscription", "Жазылым")} value={me.plan?.title} onPress={onPlans} />
       </Group>
 
@@ -523,13 +573,11 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
         <Row icon="color-palette" color="#BF5AF2" title={L("Оформление", "Appearance", "Безендіру")} value={themeName} onPress={() => setOpen("look")} />
         <Row icon="language" color="#5E5CE6" title={L("Язык", "Language", "Тіл")} value={langName} onPress={() => setOpen("lang")} />
         <Row icon="notifications" color="#FF453A" title={L("Уведомления", "Notifications", "Хабарландырулар")} onPress={() => setOpen("notify")} />
-        <Row icon="lock-closed" color="#8E8E93" title={L("Конфиденциальность", "Privacy", "Құпиялылық")} onPress={() => setOpen("privacy")} />
-        <Row icon="server" color="#32ADE6" title={L("Данные и память", "Data and storage", "Деректер және жад")} onPress={() => setOpen("data")} />
-        <Row icon="phone-portrait" color="#64D2FF" title={L("Устройства", "Devices", "Құрылғылар")} onPress={() => setOpen("devices")} />
+        <Row icon="lock-closed" color="#8E8E93" title={L("Конфиденциальность и данные", "Privacy and data", "Құпиялылық")} onPress={() => setOpen("privacy")} />
       </Group>
 
       <Group title={L("Ещё", "More", "Тағы")}>
-        <Row icon="gift" color="#FF375F" title={L("Отправить подарок", "Send a gift", "Сыйлық жіберу")} value={L("скоро", "soon")} onPress={() => setOpen("gift")} />
+        <Row icon="person-add" color="#FF375F" title={L("Пригласить друга", "Invite a friend", "Досты шақыру")} value={L("+10 часов", "+10 hours", "+10 сағат")} onPress={() => setOpen("invite")} />
         <Row icon="bulb" color="#FFD60A" title={L("Пожелания", "Suggestions", "Ұсыныстар")} onPress={() => setOpen("wish")} />
         <Row icon="help-circle" color="#0A84FF" title={L("Помощь и вопросы", "Help and FAQ", "Көмек")} onPress={() => setOpen("help")} />
         <Row icon="videocam" color="#9146FF" title={L("Для стримеров", "For streamers", "Стримерлерге")} onPress={() => setOpen("streamers")} />
