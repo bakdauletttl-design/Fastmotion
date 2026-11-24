@@ -5,14 +5,14 @@ import React, { useEffect, useRef, useState } from "react";
 import { Linking, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
 import { api, Channel, Found, LiveStream, Me, PlatformId } from "../api";
 import { L } from "../i18n";
-import { c, H1, Icon, P, platformColor, platforms } from "../ui";
+import { c, H1, Icon, isCalm, P, platformColor, platforms } from "../ui";
 import Live from "./Live";
 
 function Avatar({ name, platform, uri, size = 40 }: { name: string; platform: PlatformId; uri?: string | null; size?: number }) {
   if (uri) return <Image source={{ uri }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
   return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: platformColor(platform), alignItems: "center", justifyContent: "center" }}>
-      <P style={{ color: "#fff", fontWeight: "700", fontSize: size * 0.4 }}>{name.replace("@", "").charAt(0).toUpperCase()}</P>
+    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: isCalm() ? c.raised : platformColor(platform), alignItems: "center", justifyContent: "center" }}>
+      <P style={{ color: isCalm() ? c.fg : "#fff", fontWeight: "600", fontSize: size * 0.4 }}>{name.replace("@", "").charAt(0).toUpperCase()}</P>
     </View>
   );
 }

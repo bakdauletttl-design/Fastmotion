@@ -14,7 +14,7 @@ import Montage from "./src/screens/Montage";
 import Plans from "./src/screens/Plans";
 import Telegram from "./src/screens/Telegram";
 import { SENTRY_DSN } from "./src/config";
-import { c, FONT, Icon, ICON_FONT, IconName, setFontsReady, withFont } from "./src/ui";
+import { c, FONT, Icon, ICON_FONT, IconName, isCalm, setFontsReady, withFont } from "./src/ui";
 import { loadSettings } from "./src/settings";
 import { useFonts } from "expo-font";
 // только нужные толщины, чтобы приложение было легче
@@ -118,8 +118,8 @@ function App() {
             return (
               <Pressable key={id} onPress={() => { setTab(id); refresh(); }}
                          style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 3, height: 48 }}>
-                <Icon name={on ? (icon.replace("-outline", "") as IconName) : icon} size={23} color={on ? c.fg : c.dim} />
-                <Text numberOfLines={1} style={withFont({ color: on ? c.fg : c.dim, fontWeight: on ? "600" : "500", fontSize: 11 })}>{title}</Text>
+                {!isCalm() && <Icon name={on ? (icon.replace("-outline", "") as IconName) : icon} size={23} color={on ? c.fg : c.dim} />}
+                <Text numberOfLines={1} style={withFont({ color: on ? c.fg : c.dim, fontWeight: on ? "600" : "500", fontSize: isCalm() ? 13 : 11 })}>{title}</Text>
               </Pressable>
             );
           })}

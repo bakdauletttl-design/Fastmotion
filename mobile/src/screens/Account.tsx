@@ -28,7 +28,7 @@ function Meter({ label, used, limit }: { label: string; used: number; limit: num
 }
 
 const themeNames = (): [ThemeId, string][] => [
-  ["emerald", L("Изумруд", "Emerald")], ["light", L("Светлая", "Light")], ["neon", L("Неон", "Neon")], ["sunset", L("Закат", "Sunset")],
+  ["calm", L("Минимализм", "Minimal", "Минимализм")], ["emerald", L("Изумруд", "Emerald")], ["light", L("Светлая", "Light")], ["neon", L("Неон", "Neon")], ["sunset", L("Закат", "Sunset")],
 ];
 
 // Тема и язык: меняются сразу, без перезапуска
@@ -46,7 +46,7 @@ function Look({ onLook }: { onLook: () => void }) {
           const t = THEMES[id];
           const on = cur.theme === id;
           return (
-            <Pressable key={id} onPress={() => set({ theme: id })} style={{ flex: 1, alignItems: "center", gap: 6 }}>
+            <Pressable key={id} onPress={() => set({ theme: id, themePicked: true })} style={{ flex: 1, alignItems: "center", gap: 6 }}>
               <View style={{ width: "100%", aspectRatio: 0.8, borderRadius: 14, backgroundColor: t.bg, padding: 8, gap: 5,
                              borderWidth: 2, borderColor: on ? c.accent : c.line, justifyContent: "flex-end" }}>
                 <View style={{ height: 8, width: "70%", borderRadius: 4, backgroundColor: t.fg, opacity: 0.85 }} />

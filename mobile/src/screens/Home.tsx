@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Animated, Easing, Linking, Modal, Pressable, RefreshControl, ScrollView, TextInput, View } from "react-native";
 import { Acceptance, api, Channel, Clip, Me, PlatformId, RejectReason, Source } from "../api";
 import { L } from "../i18n";
-import { c, H1, Icon, P, platformColor, platforms } from "../ui";
+import { c, H1, Icon, isCalm, P, platformColor, platforms } from "../ui";
 import Channels from "./Channels";
 import { streamClock } from "./Clips";
 import CreateClips from "./CreateClips";
@@ -46,8 +46,8 @@ function Line({ title, value, onPress }: { title: string; value?: string; onPres
 function Avatar({ ch, size }: { ch: Channel; size: number }) {
   if (ch.avatar) return <Image source={{ uri: ch.avatar }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
   return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: platformColor(ch.platform), alignItems: "center", justifyContent: "center" }}>
-      <P style={{ color: "#fff", fontWeight: "700", fontSize: size * 0.4 }}>{(ch.display ?? ch.name).replace("@", "")[0].toUpperCase()}</P>
+    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: isCalm() ? c.raised : platformColor(ch.platform), alignItems: "center", justifyContent: "center" }}>
+      <P style={{ color: isCalm() ? c.fg : "#fff", fontWeight: "600", fontSize: size * 0.4 }}>{(ch.display ?? ch.name).replace("@", "")[0].toUpperCase()}</P>
     </View>
   );
 }
