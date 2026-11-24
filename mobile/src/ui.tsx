@@ -116,7 +116,13 @@ export function Tag(p: { children: React.ReactNode }) {
 }
 
 export function Screen(p: { children: React.ReactNode; style?: ViewStyle }) {
-  return <View style={[s.screen, p.style]}>{p.children}</View>;
+  // ScrollView: на невысоком экране (ноутбук, маленький телефон) нижние кнопки можно докрутить
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: c.bg }} contentContainerStyle={[s.screen, { flex: undefined, flexGrow: 1 }, p.style]}
+                keyboardShouldPersistTaps="handled">
+      {p.children}
+    </ScrollView>
+  );
 }
 
 export { withFont };
