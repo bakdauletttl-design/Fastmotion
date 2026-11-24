@@ -263,6 +263,17 @@ export async function demoCall(method: string, path: string, body: any): Promise
     clips = [x, ...clips];
     return x;
   }
+  if (p === "/stats/acceptance") {
+    const ai = clips.filter((x) => x.kind !== "user");
+    const n = (st: string) => ai.filter((x) => (x.status ?? "approved") === st).length;
+    const a = n("approved"), r = n("rejected");
+    return { approved: a, rejected: r, pending: n("pending"), found: ai.length, rate: a + r ? a / (a + r) : null, reasons: {}, channels: {} };
+  }
+  if (p === "/discover/live")
+    return [["bigstream", "Финал турнира: решающая карта", "Counter-Strike", 48210], ["kira_live", "Реакция на клипы подписчиков", "Just Chatting", 21540],
+            ["dota_master", "Ранкед до титана", "Dota 2", 9870], ["aru_plays", "Ранкед, !clip если жёстко", "VALORANT", 1234]]
+      .map(([name, title, game, viewers]) => ({ platform: "twitch", name, display: name, avatar: null, title, game, viewers, preview: null, lang: "ru",
+                                                added: channels.some((x) => x.name.replace(/^@/, "") === name) }));
   if (p.endsWith("/review")) {
     const id = decodeURIComponent(p.split("/")[2]);
     clips = clips.map((x) => (x.id === id ? { ...x, status: body.status } : x));

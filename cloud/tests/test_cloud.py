@@ -564,3 +564,26 @@ def test_caption_colors_and_fonts(tmp_path):
                             colors={"text": "#00FF00", "word": "#FF0000", "title": "#0000FF"})
     text = ass.read_text(encoding="utf-8")
     assert "Style: Cap,Lobster" in text and "&H0000FF00" in text and "&H000000FF" in text and "&H00FF0000" in text
+
+
+def test_hours_out_stops_recording_and_notifies(tmp_path):
+    db = DB(tmp_path / "h.db")
+    a = db.upsert_user("dev", "a", None, "a")["id"]
+    b = db.upsert_user("dev", "b", None, "b")["id"]
+    for uid in (a, b):
+        db.set_plan(uid, "standard", time.time() + 86400)
+        db.follow(uid, "twitch:owl")
+    plan = db.plan_of(db.user(a))
+    assert [ch for ch, _ in db.wanted_channels()] == ["twitch:owl"]
+    db.spend_hours(a, plan, plan.hours)  # у a часы закончились, у b ещё есть
+    assert [ch for ch, _ in db.wanted_channels()] == ["twitch:owl"]
+    db.spend_hours(b, plan, plan.hours)
+    assert db.wanted_channels() == []  # больше никому не нужно: запись останавливается
+
+    sent = []
+    class Push:
+        async def send(self, uids, title, body, data=None):
+            sent.append((uids, title))
+    d = Dispatcher(Config(data_dir=tmp_path), db, None, push=Push())
+    assert asyncio.run(d.hours_out(db.user(a))) and not asyncio.run(d.hours_out(db.user(a)))
+    assert sent == [([a], "Часы обработки закончились")]

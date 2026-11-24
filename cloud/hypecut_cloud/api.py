@@ -176,6 +176,10 @@ class SourceIn(BaseModel):
 
 class ReviewIn(BaseModel):
     status: str                    # approved | rejected | pending
+    reason: str | None = None      # почему отклонил: boring | ai_error | wrong_part | bad_audio | length
+
+
+REJECT_REASONS = {"boring", "ai_error", "wrong_part", "bad_audio", "length"}
 
 
 class PlanIn(BaseModel):
@@ -864,9 +868,26 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     @app.post("/clips/{clip_id}/review")
     def review(clip_id: str, body: ReviewIn, user=Depends(current_user)):
         """Очередь утверждения: принять или отклонить найденный момент."""
-        if body.status not in ("approved", "rejected", "pending") or not db.review(user["id"], clip_id, body.status):
+        if body.reason is not None and body.reason not in REJECT_REASONS:
+            raise HTTPException(400, "Неизвестная причина")
+        if body.status not in ("approved", "rejected", "pending") or \
+                not db.review(user["id"], clip_id, body.status, body.reason):
             raise HTTPException(404, "Клип не найден")
         return {"ok": True}
+
+    @app.get("/stats/acceptance")
+    def acceptance(days: int = 30, user=Depends(current_user)):
+        """Сколько найденных ИИ моментов человек принял: главная метрика качества."""
+        return db.acceptance(user["id"], time.time() - max(1, min(days, 365)) * 86400)
+
+    @app.get("/discover/live")
+    def discover_live(game: str | None = None, lang: str | None = None, user=Depends(current_user)):
+        """«Сейчас в эфире»: эфиры Twitch, которые прямо сейчас смотрит больше всего людей."""
+        if not hasattr(twitch, "top_live"):
+            return []
+        mine = {from_key(k).name.lower() for k in db.follows(user["id"]) if k.startswith("twitch:")}
+        rows = twitch.top_live(game=game, lang=lang)
+        return [{**r, "added": r["name"].lower() in mine} for r in rows]
 
     # ---------- длинные видео: файл, ссылка, встреча, мероприятие ----------
     def source_dict(r) -> dict:

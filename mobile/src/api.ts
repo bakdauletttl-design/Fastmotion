@@ -231,6 +231,14 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 type Session = { token: string; user: Me };
 
+export type RejectReason = "boring" | "ai_error" | "wrong_part" | "bad_audio" | "length";
+type AcceptanceCounts = { approved: number; rejected: number; pending: number; found: number; rate: number | null };
+export type Acceptance = AcceptanceCounts & { reasons: Partial<Record<RejectReason, number>>; channels: Record<string, AcceptanceCounts> };
+export type LiveStream = {
+  platform: "twitch"; name: string; display: string; avatar: string | null; title: string; viewers: number;
+  game: string | null; preview: string | null; lang: string | null; added: boolean;
+};
+
 export type LiveInfo = { live: boolean; max_seconds: number; playlist: string | null; url: string };
 export type Rendered = { id: string; video: string; duration: number };
 export type Style = {
@@ -276,7 +284,13 @@ export const api = {
     call<{ ok: boolean }>("POST", `/clips/${encodeURIComponent(id)}/telegram`, { edit: edit ?? null }),
   highlights: (parts: Part[], vertical: boolean, subtitles: boolean, title?: string | null, style: Style & { transition?: string } = {}) =>
     call<Rendered>("POST", "/highlights", { parts, vertical, subtitles, title: title ?? null, ...style }),
-  review: (id: string, status: "approved" | "rejected" | "pending") => call<{ ok: boolean }>("POST", `/clips/${encodeURIComponent(id)}/review`, { status }),
+  review: (id: string, status: "approved" | "rejected" | "pending", reason?: RejectReason | null) =>
+    call<{ ok: boolean }>("POST", `/clips/${encodeURIComponent(id)}/review`, { status, reason: reason ?? null }),
+  /** Какую долю найденных ИИ моментов человек принимает (главная метрика качества). */
+  acceptance: (days = 30) => call<Acceptance>("GET", `/stats/acceptance?days=${days}`),
+  /** «Сейчас в эфире»: эфиры Twitch с наибольшим числом зрителей. */
+  discoverLive: (game?: string | null, lang?: string | null) =>
+    call<LiveStream[]>("GET", `/discover/live?${new URLSearchParams({ ...(game ? { game } : {}), ...(lang ? { lang } : {}) })}`),
   clippers: () => call<Clipper[]>("GET", "/clippers"),
   fav: (id: string, on: boolean) => call<{ ok: boolean }>("POST", `/clips/${encodeURIComponent(id)}/fav`, { on }),
   /** Своя музыка или видео для монтажа: файл с телефона уходит на сервер как есть. */

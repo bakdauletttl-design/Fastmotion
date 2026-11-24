@@ -95,6 +95,47 @@ class Twitch:
                 log.warning("Twitch GQL: %s", e)
         return {x: self._public[x][1] for x in logins if x in self._public}
 
+    def top_live(self, game: str | None = None, lang: str | None = None, limit: int = 20, ttl: float = 60) -> list[dict]:
+        """Эфиры с наибольшим числом зрителей прямо сейчас (как главная twitch.tv), без ключей.
+        game: название игры как на Twitch («Dota 2»); lang: код языка (ru, kk, en). Кэш на минуту."""
+        lang = (lang or "").lower() or None
+        if lang and not re.fullmatch(r"[a-z]{2}", lang):
+            lang = None
+        key = (game or "", lang or "")
+        cache = getattr(self, "_top", {})
+        self._top = cache
+        now = time.time()
+        if key in cache and cache[key][0] > now - ttl:
+            return cache[key][1]
+        opts = '{languages: [%s]}' % lang.upper() if lang else "{}"
+        node = ("edges { node { title viewersCount broadcaster { login displayName profileImageURL(width: 70) } "
+                "game { displayName } previewImageURL(width: 320, height: 180) } }")
+        if game:
+            q = "query { game(name: %s) { streams(first: %d, options: %s) { %s } } }" % (json.dumps(game), limit, opts, node)
+        else:
+            q = "query { streams(first: %d, options: %s) { %s } }" % (limit, opts, node)
+        out: list[dict] = []
+        try:
+            r = self.http.post(GQL, json={"query": q}, headers={"Client-ID": GQL_CLIENT_ID})
+            r.raise_for_status()
+            data = r.json().get("data") or {}
+            streams = ((data.get("game") or {}).get("streams") if game else data.get("streams")) or {}
+            for e in streams.get("edges") or []:
+                n = e.get("node") or {}
+                b = n.get("broadcaster") or {}
+                if not b.get("login"):
+                    continue
+                out.append({"platform": "twitch", "name": b["login"], "display": b.get("displayName") or b["login"],
+                            "avatar": b.get("profileImageURL"), "title": n.get("title") or "",
+                            "viewers": n.get("viewersCount") or 0, "game": (n.get("game") or {}).get("displayName"),
+                            "preview": n.get("previewImageURL"), "lang": lang})
+            out.sort(key=lambda x: -x["viewers"])
+            cache[key] = (now, out)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as e:
+            log.warning("Twitch GQL top: %s", e)
+            return cache.get(key, (0, []))[1]
+        return out
+
     def search(self, query: str, limit: int = 10) -> list[dict]:
         """Стримеры по началу ника, сначала те, кто сейчас в эфире."""
         rows = self._get("/search/channels", {"query": query, "first": limit})

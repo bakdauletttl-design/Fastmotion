@@ -122,6 +122,30 @@ class Dispatcher:
                                          {"channel": channel})
         return len(users)
 
+    async def hours_out(self, user) -> bool:
+        """Часы закончились посреди эфира: запись для человека останавливается, говорим ему об этом один раз в месяц."""
+        key = (user["id"], self.db.month())
+        sent = getattr(self, "_hours_out", set())
+        self._hours_out = sent
+        if key in sent:
+            return False
+        sent.add(key)
+        en = is_en(user)
+        title = "Processing hours are over" if en else "Часы обработки закончились"
+        body = ("HypeCut paused recording. Add hours or upgrade to keep catching moments." if en else
+                "HypeCut остановил запись эфира. Добавь часы или смени тариф, чтобы не пропустить моменты.")
+        if self.api and user["telegram_chat_id"]:
+            try:
+                await self.api.send_message(user["telegram_chat_id"], f"⏳ {title}\n{body}")
+            except Exception:
+                log.exception("Не удалось написать в Telegram")
+        if self.push:
+            try:
+                await self.push.send([user["id"]], title, body, {"screen": "plans"})
+            except Exception:
+                log.exception("Не удалось отправить пуш")
+        return True
+
     def needs(self, channel: str) -> variants.Want:
         """Что нужно подписчикам канала: лучшее качество, длинные клипы, вертикаль."""
         plans = [p for p in (self.db.plan_of(u) for u in self.db.followers(channel)) if p]
@@ -144,6 +168,8 @@ class Dispatcher:
             plan = self.db.plan_of(user)
             if not can_receive(plan, self.db.received_in_stream(user["id"], clip["stream_id"])):
                 continue
+            if only is None and plan.hours is not None and (self.db.hours_left(user["id"], plan) or 0) <= 0:
+                continue  # часы закончились: новые моменты не шлём, свой клип кнопкой всё ещё можно
             ok = False
             if self.api and user["telegram_chat_id"]:
                 path, w = await asyncio.to_thread(variants.for_telegram, self.cfg.clips_dir, clip,
@@ -174,6 +200,7 @@ class ChannelWorker:
         self.cfg, self.db, self.dispatcher, self.channel = cfg, db, dispatcher, channel
         self.twitch = twitch
         self.speed = getattr(dispatcher, "speed", None)  # замеры скорости (data/timings.csv)
+        self.on_hours_out = None  # менеджер ставит сюда poke: у кого-то закончились часы
         self.max_height = max_height  # в каком качестве писать стрим: лучшее, что нужно подписчикам
         self.source = from_key(channel)
         # буфер с запасом под длинные клипы Max
@@ -279,13 +306,21 @@ class ChannelWorker:
         if self._unbilled < every:
             return
         hours, self._unbilled = self._unbilled / 3600, 0.0
+        out = False
         for user in self.db.followers(self.channel):
             plan = self.db.plan_of(user)
             if plan is not None and plan.hours is not None:
                 try:
                     self.db.spend_hours(user["id"], plan, hours)
+                    if (self.db.hours_left(user["id"], plan) or 0) <= 0:
+                        out = True
+                        task = asyncio.create_task(self.dispatcher.hours_out(user))
+                        self._pending.add(task)
+                        task.add_done_callback(self._pending.discard)
                 except Exception:
                     log.exception("Не удалось списать часы")
+        if out and self.on_hours_out:
+            self.on_hours_out()  # менеджер пересчитает, какие эфиры писать, и остановит лишние
 
     def fire(self, trig: Trigger) -> bool:
         if not self.recorder.live or trig.at - self._last < self.cfg.cooldown:
@@ -416,6 +451,8 @@ class Manager:
                 await self.workers.pop(ch).stop()
             if ch not in self.workers:
                 w = self._factory(ch)
+                if hasattr(w, "on_hours_out"):
+                    w.on_hours_out = self.poke
                 w.start()
                 self.workers[ch] = w
 
