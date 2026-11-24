@@ -43,6 +43,11 @@ export type Pricing = {
   events: { id: string; title: string; from_usd: number | null; note: string }[];
 };
 export type Word = [number, number, string];
+export type Speed = {
+  clips: number; moment_to_clip?: number | null; after_moment_end?: number | null; wait_postroll?: number | null;
+  cut?: number | null; speech?: number | null; title?: number | null; deliver?: number | null;
+  work_per_clip_second?: number | null; stream_hours?: number; analysis_per_stream_hour?: number | null; cpu_count?: number; file?: string;
+};
 
 export type PlatformId = "twitch" | "youtube" | "kick" | "vk" | "tiktok";
 
@@ -309,6 +314,8 @@ export const api = {
   connect: (id: string) => call<{ url: string | null; connected: boolean }>("POST", `/integrations/${id}/connect`),
   disconnect: (id: string) => call<{ ok: boolean }>("DELETE", `/integrations/${id}`),
   recordings: (id: string) => call<Recording[]>("GET", `/integrations/${id}/recordings`),
+  /** Замеры скорости на тестовом сервере: секунды на каждый шаг. */
+  speed: () => call<Speed>("GET", "/stats/speed"),
   sendHighlights: (id: string) => call<{ ok: boolean }>("POST", `/highlights/${id}/telegram`),
 };
 

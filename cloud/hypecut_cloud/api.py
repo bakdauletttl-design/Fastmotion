@@ -207,7 +207,7 @@ class ChannelIn(BaseModel):
 def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None,
                status: Callable[[str], dict] | None = None, twitch: Twitch | None = None,
                live: Callable[[str], object] | None = None, telegram=None,
-               on_source: Callable[[], None] = lambda: None) -> FastAPI:
+               on_source: Callable[[], None] = lambda: None, speed=None) -> FastAPI:
     """live(key) отдаёт воркер канала (запись эфира), telegram: клиент бота для отправки клипов."""
     app = FastAPI(title="HypeCut Cloud", version="0.1")
 
@@ -350,6 +350,11 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     @app.get("/popular")
     def popular():
         return with_avatars([{**from_key(f"{p}:{n}").public()} for p, n in POPULAR])
+
+    @app.get("/stats/speed")
+    def speed_stats(user=Depends(current_user)):
+        """Замеры скорости для теста: от момента до клипа, рендер, субтитры, работа на час эфира."""
+        return speed.summary() if speed else {"clips": 0}
 
     @app.get("/health")
     def health():

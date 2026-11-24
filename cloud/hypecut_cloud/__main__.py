@@ -16,6 +16,7 @@ from .push import Push
 from .pipeline.engine import Engine
 from .pipeline.jobs import Jobs
 from .twitch import Twitch
+from .speed import Speed
 from .worker import Dispatcher, Manager
 
 log = logging.getLogger("hypecut_cloud")
@@ -35,6 +36,7 @@ async def main() -> None:
     db = DB(cfg.db_path)
     api = TelegramAPI(cfg.bot_token) if cfg.bot_token else None
     dispatcher = Dispatcher(cfg, db, api, Push(db))
+    dispatcher.speed = Speed(cfg.data_dir)
     twitch = Twitch()
     if not twitch.enabled:
         log.info("TWITCH_CLIENT_ID не задан: без поиска стримеров, аватарок и сигнала от клипов зрителей")
@@ -44,7 +46,7 @@ async def main() -> None:
     engine = Engine(db, cfg.clips_dir, upload_path=lambda uid, upid: uploads / f"u{uid}_{upid}.mp4")
     jobs = Jobs(db, engine)
     app = create_app(cfg, db, on_change=manager.poke, status=manager.status, twitch=twitch,
-                     live=manager.worker, telegram=api, on_source=jobs.poke)
+                     live=manager.worker, telegram=api, on_source=jobs.poke, speed=dispatcher.speed)
     server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")),
                                            log_level="info"))
     tasks = [asyncio.create_task(server.serve()), asyncio.create_task(manager.run()), asyncio.create_task(jobs.run())]

@@ -1,8 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Alert, Image, Linking, Modal, Platform, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { getSettings, saveSettings, Settings } from "../settings";
-import { api, Me, setToken } from "../api";
+import { api, Me, setToken, Speed } from "../api";
 import { Button, c, Chips, H1, Icon, IconName, P, s, Tag, THEMES, ThemeId } from "../ui";
 import { getLang, L, locale } from "../i18n";
 import { API_URL } from "../config";
@@ -108,6 +108,46 @@ function Wish() {
   );
 }
 
+
+// Скорость: от момента в эфире до готового клипа и сколько работы на час стрима (для цены и обещаний на сайте)
+function SpeedCard() {
+  const [sp, setSp] = useState<Speed | null>(null);
+  useEffect(() => {
+    const load = () => api.speed().then(setSp).catch(() => null);
+    load();
+    const id = setInterval(load, 15000);
+    return () => clearInterval(id);
+  }, []);
+  const sec = (x?: number | null) => (x == null ? "—" : `${String(x).replace(".", ",")} ${L("с", "s")}`);
+  const rows: [string, string][] = sp ? [
+    [L("Рендер клипа", "Clip render"), sec(sp.cut)],
+    [L("Субтитры (распознавание речи)", "Captions (speech)"), sec(sp.speech)],
+    [L("Заголовок", "Title"), sec(sp.title)],
+    [L("Доставка", "Delivery"), sec(sp.deliver)],
+    [L("Ждём хвост клипа после момента", "Waiting for the clip tail"), sec(sp.wait_postroll)],
+    [L("Работы на 1 с клипа", "Work per 1 s of clip"), sp.work_per_clip_second == null ? "—" : `${String(sp.work_per_clip_second).replace(".", ",")} ${L("с", "s")}`],
+    [L("Записано эфира", "Stream recorded"), `${String(sp.stream_hours ?? 0).replace(".", ",")} ${L("ч", "h")}`],
+    [L("Анализ звука на 1 ч эфира", "Audio analysis per stream hour"), sec(sp.analysis_per_stream_hour)],
+  ] : [];
+  return (
+    <View style={[s.card, { gap: 10 }]}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Icon name="speedometer-outline" size={20} color={c.accent} />
+        <P style={{ fontWeight: "800", flex: 1 }}>{L("Скорость (тест)", "Speed (test)", "Жылдамдық (тест)")}</P>
+        <Tag>{sp?.clips ?? 0} {L("клипов", "clips")}</Tag>
+      </View>
+      <View style={{ backgroundColor: c.bg, borderRadius: 12, padding: 12 }}>
+        <P dim style={{ fontSize: 12 }}>{L("От момента в эфире до клипа в приложении (медиана)", "From the moment to the clip in the app (median)")}</P>
+        <P style={{ fontSize: 30, fontWeight: "900", color: c.accent }}>{sec(sp?.moment_to_clip)}</P>
+        <P dim style={{ fontSize: 12 }}>{L("из них чистая обработка после конца клипа:", "of which processing after the clip ends:")} {sec(sp?.after_moment_end)}</P>
+      </View>
+      {rows.map(([k, v]) => (
+        <View key={k} style={s.row}><P dim style={{ fontSize: 13, flex: 1 }}>{k}</P><P style={{ fontSize: 13, fontWeight: "700" }}>{v}</P></View>
+      ))}
+      <P dim style={{ fontSize: 11 }}>{L("Все замеры пишутся в файл", "Every measurement is saved to")} data/timings.csv{sp?.cpu_count ? ` · ${sp.cpu_count} ${L("ядер ПК", "CPU cores")}` : ""}</P>
+    </View>
+  );
+}
 
 type Section = "profile" | "accounts" | "author" | "look" | "lang" | "notify" | "privacy" | "data" | "devices" | "gift" | "wish" | "help" | "legal" | "streamers";
 
@@ -320,6 +360,7 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
         ))}
         <Meter label={L("Свои клипы за 30 дней", "Own clips in 30 days")} used={u?.my_clips_month ?? 0} limit={null} />
       </View>
+      <SpeedCard />
     </Sub>
   );
   if (open === "look") sub = <Sub title={L("Оформление", "Appearance", "Безендіру")} onClose={close}><Look onLook={() => { onLook(); redraw((n) => n + 1); }} /></Sub>;

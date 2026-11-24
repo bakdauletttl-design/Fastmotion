@@ -150,6 +150,30 @@ function SourceCard({ x, onRemove }: { x: Source; onRemove: () => void }) {
   );
 }
 
+/** «Хайп / Не хайп»: оценка момента. Сохраняется на сервере (таблица ratings), по ней потом учим поиск моментов. */
+function HypeVote({ clip }: { clip: Clip }) {
+  const [v, setV] = useState(clip.rating ?? 0);
+  function vote(x: number) {
+    const next = v === x ? 0 : x;
+    setV(next);
+    clip.rating = next;
+    api.rate(clip.id, next).catch(() => null);
+  }
+  const chip = (x: number, icon: "flame" | "thumbs-down", title: string, color: string) => (
+    <Pressable onPress={() => vote(x)} style={{ flex: 1, flexDirection: "row", gap: 6, alignItems: "center", justifyContent: "center", height: 36,
+                                                  borderRadius: 10, backgroundColor: v === x ? color : c.raised }}>
+      <Icon name={v === x ? icon : (`${icon}-outline` as any)} size={17} color={v === x ? "#fff" : color} />
+      <P style={{ fontWeight: "800", fontSize: 13, color: v === x ? "#fff" : c.fg }}>{title}</P>
+    </Pressable>
+  );
+  return (
+    <View style={{ flexDirection: "row", gap: 8 }}>
+      {chip(1, "flame", L("Хайп", "Hype", "Хайп"), "#FF6A1F")}
+      {chip(-1, "thumbs-down", L("Не хайп", "Not hype", "Хайп емес"), "#6E6E73")}
+    </View>
+  );
+}
+
 /** Найденный момент в очереди: посмотреть пальцем, принять, отклонить или открыть в Studio. */
 function QueueItem({ clip, onReview, onOpen }: { clip: Clip; onReview: (st: "approved" | "rejected") => void; onOpen: () => void }) {
   const score = clip.score ?? 0;
@@ -181,6 +205,7 @@ function QueueItem({ clip, onReview, onOpen }: { clip: Clip; onReview: (st: "app
           </P>
         </View>
       </View>
+      <HypeVote clip={clip} />
       <View style={{ flexDirection: "row", gap: 8 }}>
         <Pressable onPress={() => onReview("rejected")}
                    style={{ width: 48, height: 42, borderRadius: 10, backgroundColor: c.raised, alignItems: "center", justifyContent: "center" }}>

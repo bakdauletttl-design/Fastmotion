@@ -173,6 +173,7 @@ class ChannelWorker:
                  max_height: int = 720):
         self.cfg, self.db, self.dispatcher, self.channel = cfg, db, dispatcher, channel
         self.twitch = twitch
+        self.speed = getattr(dispatcher, "speed", None)  # замеры скорости (data/timings.csv)
         self.max_height = max_height  # в каком качестве писать стрим: лучшее, что нужно подписчикам
         self.source = from_key(channel)
         # буфер с запасом под длинные клипы Max
@@ -261,7 +262,10 @@ class ChannelWorker:
                 await self.dispatcher.announce_live(self.channel)
             except Exception:
                 log.exception("Не удалось сообщить об эфире %s", self.channel)
+        t0 = time.time()
         level = await mean_volume(seg.path)
+        if self.speed:
+            self.speed.segment(seg.duration, time.time() - t0)
         if level is None:
             return
         trig = self.audio.add_level(level, at=seg.end - seg.duration / 2)
@@ -282,27 +286,16 @@ class ChannelWorker:
         segs = self.recorder.segments
         return segs[-1].end if self.recorder.live and segs else None
 
-    def buffer_start(self) -> float | None:
-        """Начало самого старого куска в буфере: раньше этого момента вырезать уже нельзя."""
-        segs = self.recorder.segments
-        return segs[0].start if self.recorder.live and segs else None
-
     async def cut_now(self, user_id: int, seconds: float, behind: float = 0.0) -> str | None:
         """Кнопка «Клип» в приложении: последние seconds секунд того, что человек сейчас видит в плеере.
         behind: на сколько секунд плеер отстаёт от самого свежего куска."""
-        behind = max(0.0, behind)
-        return await self.cut_range(user_id, behind + seconds, behind)
-
-    async def cut_range(self, user_id: int, start_ago: float, end_ago: float) -> str | None:
-        """Отрывок с start_ago до end_ago секунд назад от самого свежего куска.
-        end_ago меньше нуля — конец ещё впереди (запас «после нажатия»): make_clip дождётся этих секунд эфира.
-        Проверку границ делает API, здесь только перевод в unix time."""
         edge = self.live_edge()
-        if edge is None or not start_ago > end_ago:
+        if edge is None:
             return None
-        start, end = edge - start_ago, edge - end_ago
-        # самый яркий момент обычно за пару секунд до нажатия (или до конца, если «после» нет): туда и наезд камеры
-        trig = Trigger(at=max(start, min(end, edge) - 3), reason="твой клип", score=0, kind="user")
+        end = edge - max(0.0, behind)
+        start = end - seconds
+        # самый яркий момент обычно за пару секунд до нажатия: туда и наезд камеры
+        trig = Trigger(at=max(start, end - 3), reason="твой клип", score=0, kind="user")
         return await self.make_clip(trig, window=(start, end), only_user=user_id)
 
     async def make_clip(self, trig: Trigger, window: tuple[float, float] | None = None,
@@ -312,8 +305,10 @@ class ChannelWorker:
         extra_pre, extra_post = (cfg.long_extra_pre, cfg.long_extra_post) if need.long and not window else (0.0, 0.0)
         start, end = window or (trig.at - cfg.pre_roll - extra_pre, trig.at + cfg.post_roll + extra_post)
         wait = end - time.time() + cfg.segment_seconds + 1
+        t_wait = time.time()
         if wait > 0:
             await asyncio.sleep(wait)
+        t_ready = time.time()
         segments = self.recorder.segments_between(start, end)
         if not segments:
             return None
@@ -323,24 +318,25 @@ class ChannelWorker:
         while self.db.clip(clip_id):
             clip_id, n = f"{base}_{n}", n + 1
         out = cfg.clips_dir / f"{clip_id}.mp4"
-        built: dict = {}
         try:
-            await build_clip(segments, start, end, out, info=built)
+            await build_clip(segments, start, end, out)
         except Exception:
             log.exception("Не удалось собрать клип %s", clip_id)
             return None
         thumb = await make_thumbnail(out, out.with_suffix(".jpg"))
         height = await asyncio.to_thread(enhance.video_height, out)
+        t_cut = time.time()
         around = [(n, m) for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 20]
         chat = [f"{n}: {m}" for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 4][-8:]
         chat_clips = len({n.lower() for n, m in around if CLIP_CMD.match(m)})
         # речь стримера: для субтитров в вертикали и для заголовка
         words = await asyncio.to_thread(enhance.transcribe, out)
         transcript = " ".join(w.text for w in words)
+        t_speech = time.time()
         title = await asyncio.to_thread(enhance.make_title, self.source.name.lstrip("@"), transcript,
                                         chat, trig.reason)
-        # настоящее начало: клип начинается с ключевого кадра, это может быть на 1–2 с раньше start
-        real_start = built.get("start", max(start, segments[0].start))
+        t_title = time.time()
+        real_start = max(start, segments[0].start)
         duration = round(end - real_start, 1)
         # обычная версия короче длинной: столько отрезать в начале и в конце
         long = need.long and not window
@@ -358,7 +354,14 @@ class ChannelWorker:
                          score=moment_score(trig, chat_clips), viewer_clips=chat_clips or None,
                          stream_at=round(real_start - (self.recorder.started_at or real_start), 1))
         count = await self.dispatcher.deliver(clip_id, only=only_user)
-        log.info("Клип %s (%sp) разослан %d подписчикам", clip_id, height, count)
+        done = time.time()
+        if self.speed:
+            self.speed.clip({"time": datetime.now().isoformat(timespec="seconds"), "channel": self.channel, "clip": clip_id,
+                             "kind": trig.kind, "clip_seconds": duration, "wait_postroll": t_ready - t_wait,
+                             "cut": t_cut - t_ready, "speech": t_speech - t_cut, "title": t_title - t_speech,
+                             "deliver": done - t_title, "after_moment_end": done - end, "moment_to_clip": done - trig.at})
+        log.info("Клип %s (%sp) разослан %d подписчикам за %.0f с после момента (обработка %.0f с)",
+                 clip_id, height, count, done - trig.at, done - t_ready)
         return clip_id
 
 
@@ -415,9 +418,6 @@ class Manager:
         old = time.time() - self.cfg.clip_keep_days * 86400
         for f in [*(self.cfg.clips_dir / "highlights").glob("hl_*.mp4"), *(self.cfg.clips_dir / "uploads").glob("u*")]:
             if f.stat().st_mtime < old:
-                f.unlink(missing_ok=True)
-        for f in self.cfg.clips_dir.glob(".tmp_*"):  # недоделанные версии клипов (сервер выключили посреди сборки)
-            if f.stat().st_mtime < time.time() - 3600:
                 f.unlink(missing_ok=True)
         return removed
 
