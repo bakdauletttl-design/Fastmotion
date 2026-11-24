@@ -64,6 +64,17 @@ function LiveCard({ ch, clips, onWatch }: { ch: Channel; clips: Clip[]; onWatch:
           </View>
         )}
       </View>
+      <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: ch.recording ? c.accent : "#FFB020" }} />
+        <P dim style={{ fontSize: 12, flex: 1 }}>
+          {ch.recording
+            ? L("HypeCut пишет эфир и ищет моменты: всплеск чата, громкий звук, !clip от зрителей",
+                "HypeCut is recording and looking for moments: chat spikes, loud audio, viewers' !clip",
+                "HypeCut эфирді жазып, сәттерді іздеп жатыр")
+            : L("Подключаюсь к записи эфира, обычно до минуты…", "Connecting to the stream, usually under a minute…",
+                "Эфирге қосылып жатырмын…")}
+        </P>
+      </View>
       <View style={{ flexDirection: "row", gap: 8 }}>
         <Stat n={mine.length} label={L("Найдено", "Found", "Табылды")} />
         <Stat n={mine.filter((x) => x.status === "approved").length} label={L("Принято", "Approved", "Қабылданды")} color={c.accent} />
@@ -198,6 +209,11 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
     setLoading(false);
   }, []);
   useEffect(() => { load(); api.sources().then(setSources).catch(() => null); }, [load]);
+  // эфир и новые моменты обновляются сами: каждые 15 секунд спрашиваем сервер (без перезагрузки страницы)
+  useEffect(() => {
+    const id = setInterval(() => { onChange(); api.clips().then(setClips).catch(() => null); }, 15000);
+    return () => clearInterval(id);
+  }, [onChange]);
   // пока видео разбирается, спрашиваем сервер каждые 2 секунды; как только готово — забираем новые моменты
   const working = sources.some((x) => x.status !== "done" && x.status !== "failed");
   useEffect(() => {

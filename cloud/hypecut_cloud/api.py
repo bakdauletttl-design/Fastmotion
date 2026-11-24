@@ -317,6 +317,23 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
             # сколько клипов этого эфира уже пришло человеку: лимит тарифа считается за стрим
             st["my_clips_stream"] = db.received_in_stream(uid, sid) if sid else 0
             out.append({**from_key(k).public(), **st})
+        # эфир, зрители, название и игра с Twitch (без ключей); запись у нас может начаться на 10-30 секунд позже
+        names = [x["name"] for x in out if x["platform"] == "twitch"]
+        info = twitch.public_info(names) if names and hasattr(twitch, "public_info") else {}
+        for x in out:
+            i = info.get(x["name"].lower()) if x["platform"] == "twitch" else None
+            if not i:
+                continue
+            if i.get("avatar"):
+                x["avatar"] = i["avatar"]
+            if i.get("display"):
+                x["display"] = i["display"]
+            x["exists"] = i.get("exists", True)
+            x["on_air"] = bool(i.get("live"))           # стример в эфире по данным Twitch
+            x["recording"] = bool(x.get("live"))       # мы уже пишем эфир и ищем моменты
+            x["live"] = x["recording"] or x["on_air"]
+            if i.get("live"):
+                x.update(viewers=i.get("viewers"), live_since=i.get("live_since"), title=i.get("title"), game=i.get("game"))
         return with_avatars(out)
 
     @app.get("/platforms")
@@ -475,7 +492,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         else:
             src = from_key(c["channel"])
             name, platform, ptitle, skind = src.name.lstrip("@"), src.platform, src.title, None
-        extra = {k: c[k] for k in ("status", "score", "speaker", "quote", "emotion", "stream_at", "scenario", "source_id") if k in keys}
+        extra = {k: c[k] for k in ("status", "score", "speaker", "quote", "emotion", "stream_at", "scenario", "source_id", "viewer_clips") if k in keys}
         extra["signals"] = json.loads(c["signals"]) if "signals" in keys and c["signals"] else []
         extra["source_kind"] = skind
         return {**extra, "id": c["id"], "channel": name, "platform": platform,

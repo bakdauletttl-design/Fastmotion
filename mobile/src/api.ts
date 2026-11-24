@@ -60,6 +60,9 @@ export type Channel = {
   viewers?: number | null; // зрителей сейчас
   live_since?: number | null; // когда начался эфир (unix)
   title?: string | null; game?: string | null;
+  on_air?: boolean; // по данным площадки стример в эфире
+  recording?: boolean; // HypeCut уже пишет эфир и ищет моменты
+  exists?: boolean; // такой канал есть на площадке
 };
 
 export type Found = {

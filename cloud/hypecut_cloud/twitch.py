@@ -5,8 +5,10 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -15,6 +17,9 @@ import httpx
 
 log = logging.getLogger(__name__)
 HELIX = "https://api.twitch.tv/helix"
+# публичный адрес и Client-ID сайта twitch.tv (тот же использует streamlink): для статуса эфира без ключей
+GQL = "https://gql.twitch.tv/gql"
+GQL_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 
 
 class Twitch:
@@ -27,6 +32,7 @@ class Twitch:
         self._users: dict[str, tuple[float, dict | None]] = {}
         self._ids: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._public: dict[str, tuple[float, dict]] = {}
 
     @property
     def enabled(self) -> bool:
@@ -55,6 +61,39 @@ class Twitch:
         except (httpx.HTTPError, ValueError, KeyError) as e:
             log.warning("Twitch API %s: %s", path, e)
             return []
+
+    def public_info(self, logins: list[str], ttl: float = 45) -> dict[str, dict]:
+        """Эфир сейчас, зрители, начало эфира, название, игра, аватарка. Работает без TWITCH_CLIENT_ID:
+        тот же публичный запрос, что делает сайт twitch.tv. Кэш на ttl секунд; если Twitch не ответил, пусто."""
+        now = time.time()
+        logins = [x.lower() for x in logins if re.fullmatch(r"[a-z0-9_]{1,25}", x.lower())]
+        need = [x for x in logins if x not in self._public or self._public[x][0] < now - ttl]
+        if need:
+            q = ("query { users(logins: %s) { login displayName profileImageURL(width: 150) "
+                 "stream { viewersCount createdAt title game { displayName } } } }") % json.dumps(need)
+            try:
+                r = self.http.post(GQL, json={"query": q}, headers={"Client-ID": GQL_CLIENT_ID})
+                r.raise_for_status()
+                users = (r.json().get("data") or {}).get("users") or []
+                found = {u["login"]: u for u in users if u}
+                for x in need:
+                    u = found.get(x)
+                    info: dict = {"exists": bool(u)}
+                    if u:
+                        st = u.get("stream")
+                        info.update(display=u.get("displayName"), avatar=u.get("profileImageURL"), live=bool(st))
+                        if st:
+                            since = None
+                            try:
+                                since = datetime.fromisoformat(st["createdAt"].replace("Z", "+00:00")).timestamp()
+                            except (KeyError, TypeError, ValueError):
+                                pass
+                            info.update(viewers=st.get("viewersCount"), live_since=since, title=st.get("title"),
+                                        game=(st.get("game") or {}).get("displayName"))
+                    self._public[x] = (now, info)
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+                log.warning("Twitch GQL: %s", e)
+        return {x: self._public[x][1] for x in logins if x in self._public}
 
     def search(self, query: str, limit: int = 10) -> list[dict]:
         """Стримеры по началу ника, сначала те, кто сейчас в эфире."""

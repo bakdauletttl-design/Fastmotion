@@ -36,7 +36,7 @@ class Config:
     cooldown: float = 45.0
     chat_window: int = 10
     chat_multiplier: float = 3.0
-    chat_min_messages: int = 15
+    chat_min_messages: int = 10
     audio_db_above: float = 8.0
     hype_words: list[str] = field(default_factory=lambda: [
         "kekw", "pog", "poggers", "pogchamp", "lul", "omegalul", "clip", "клип", "wtf",

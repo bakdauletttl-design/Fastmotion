@@ -24,6 +24,20 @@ from .sources import Source, from_key
 from .telegram_api import TelegramAPI
 
 log = logging.getLogger(__name__)
+CLIP_CMD = re.compile(r"^\s*!(clip|клип)\b", re.I)
+
+
+def moment_score(trig: Trigger, chat_clips: int = 0) -> int:
+    """Насколько яркий момент, 0..100: для очереди «Ждут решения» и кнопки «Принять все от 80»."""
+    if trig.kind == "chat":      # score = во сколько раз чат громче обычного
+        base = 50 + 12 * (trig.score - 1)
+    elif trig.kind == "audio":   # score = на сколько dB громче обычного
+        base = 45 + 3 * trig.score
+    elif trig.kind == "viewers":  # score = сколько зрителей сделали клип или написали !clip
+        base = 60 + 8 * trig.score
+    else:
+        base = 70
+    return int(max(1, min(99, round(base + 4 * chat_clips))))
 
 
 class SourceRecorder(StreamRecorder):
@@ -203,12 +217,25 @@ class ChannelWorker:
                     now = time.time()
                     self.messages.append((now, nick, text))
                     trig = self.chat.add_message(text, now)
+                    if not trig and CLIP_CMD.match(text):
+                        trig = self.clip_command(nick, now)
                     if trig:
                         self.fire(trig)
                     if not self.recorder.live:
                         break
             finally:
                 await stream.aclose()
+
+    def clip_command(self, nick: str, now: float) -> Trigger | None:
+        """Зрители пишут в чат !clip: двое разных за 30 секунд = момент (работает и на маленьких стримах)."""
+        self._clip_cmds = [(t, n) for t, n in getattr(self, "_clip_cmds", []) if t > now - 30]
+        self._clip_cmds.append((now, nick.lower()))
+        who = {n for _, n in self._clip_cmds}
+        if len(who) >= 2:
+            self._clip_cmds = []
+            # момент был за несколько секунд до первой команды
+            return Trigger(at=now - 8, reason=f"!clip от {len(who)} зрителей", score=len(who), kind="viewers")
+        return None
 
     async def _viewer_clips_loop(self, every: float = 60) -> None:
         """Сигнал «зрители сами делают клипы»: если за 2 минуты их сделали двое и больше, момент точно яркий."""
@@ -304,7 +331,9 @@ class ChannelWorker:
             return None
         thumb = await make_thumbnail(out, out.with_suffix(".jpg"))
         height = await asyncio.to_thread(enhance.video_height, out)
+        around = [(n, m) for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 20]
         chat = [f"{n}: {m}" for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 4][-8:]
+        chat_clips = len({n.lower() for n, m in around if CLIP_CMD.match(m)})
         # речь стримера: для субтитров в вертикали и для заголовка
         words = await asyncio.to_thread(enhance.transcribe, out)
         transcript = " ".join(w.text for w in words)
@@ -323,7 +352,11 @@ class ChannelWorker:
                          messages=json.dumps(chat, ensure_ascii=False), title=title,
                          transcript=transcript or None,
                          words=json.dumps([[w.start, w.end, w.text] for w in words], ensure_ascii=False),
-                         height=height, trim_start=trim_start, trim_end=trim_end)
+                         height=height, trim_start=trim_start, trim_end=trim_end,
+                         # очередь на экране «Эфир»: свои клипы сразу приняты, найденные ждут решения
+                         status="approved" if only_user is not None else "pending",
+                         score=moment_score(trig, chat_clips), viewer_clips=chat_clips or None,
+                         stream_at=round(real_start - (self.recorder.started_at or real_start), 1))
         count = await self.dispatcher.deliver(clip_id, only=only_user)
         log.info("Клип %s (%sp) разослан %d подписчикам", clip_id, height, count)
         return clip_id

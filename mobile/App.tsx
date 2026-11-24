@@ -43,7 +43,9 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>("home");
   const [linking, setLinking] = useState(false);
-  const [skipped, setSkipped] = useState(false);
+  // «Позже» на экране Telegram запоминаем, чтобы он не появлялся при каждом открытии
+  const [skipped, setSkippedState] = useState(() => { try { return globalThis.localStorage?.getItem("hypecut_tg_skip") === "1"; } catch { return false; } });
+  const setSkipped = (v: boolean) => { setSkippedState(v); try { v ? globalThis.localStorage?.setItem("hypecut_tg_skip", "1") : globalThis.localStorage?.removeItem("hypecut_tg_skip"); } catch {} };
   const [look, setLook] = useState(0); // меняется при смене темы или языка: перерисовываем всё
   const [fonts] = useFonts({
     [FONT.regular]: Exo2_400Regular, [FONT.medium]: Exo2_500Medium, [FONT.semibold]: Exo2_600SemiBold,
@@ -86,7 +88,7 @@ function App() {
       </View>
     );
   } else if (!me) {
-    body = <Login onLogin={(u) => { setMe(u); setSkipped(false); }} />;
+    body = <Login onLogin={(u) => { setMe(u); }} />;
   } else if ((!me.telegram_linked && !skipped) || linking) {
     // сразу после регистрации ведём человека в нашего Telegram-бота
     body = (
