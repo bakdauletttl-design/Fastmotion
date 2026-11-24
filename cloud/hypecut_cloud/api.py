@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from contextvars import ContextVar
@@ -1074,6 +1075,14 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         if not cfg.admin_token or (x_admin_token or token) != cfg.admin_token:
             raise HTTPException(401)
         return [dict(r) for r in db.optouts()]
+
+    # Веб-версия приложения для теста на своём ПК: папка со сборкой `npx expo export -p web` (EXPO_PUBLIC_DEMO=0).
+    # Открывается по адресу http://<адрес ПК>:8080 — с компьютера или с телефона в той же Wi-Fi сети.
+    # Подключается последней, поэтому все адреса API выше работают как раньше.
+    webapp = os.environ.get("HYPECUT_WEBAPP")
+    if webapp and (Path(webapp) / "index.html").exists():
+        from fastapi.staticfiles import StaticFiles
+        app.mount("/", StaticFiles(directory=webapp, html=True), name="webapp")
 
     return app
 

@@ -12,7 +12,7 @@ export default function Login({ onLogin }: { onLogin: (me: Me) => void }) {
   const [apple, setApple] = useState(false);
 
   useEffect(() => {
-    if (DEMO) return;
+    if (DEMO || Platform.OS === "web") return;
     GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID, iosClientId: GOOGLE_IOS_CLIENT_ID || undefined });
     if (Platform.OS === "ios") AppleAuthentication.isAvailableAsync().then(setApple);
   }, []);
@@ -88,12 +88,12 @@ export default function Login({ onLogin }: { onLogin: (me: Me) => void }) {
         {DEMO ? (
           <Button title={L("Открыть демо", "Open demo")} busy={busy === "demo"}
                   onPress={() => run("demo", () => api.loginDev("demo"))} />
-        ) : (
+        ) : Platform.OS === "web" ? null : (
           <Button title={L("Продолжить с Google", "Continue with Google")} onPress={google} busy={busy === "google"}
                   kind={apple ? "outline" : "primary"} />
         )}
         {DEV_LOGIN && (
-          <Button title={L("Тестовый вход", "Test sign-in")} kind="text" busy={busy === "dev"}
+          <Button title={L("Тестовый вход", "Test sign-in")} kind={Platform.OS === "web" ? "primary" : "text"} busy={busy === "dev"}
                   onPress={() => run("dev", () => api.loginDev("tester"))} />
         )}
         <P dim style={{ fontSize: 12, textAlign: "center", marginTop: 4 }}>

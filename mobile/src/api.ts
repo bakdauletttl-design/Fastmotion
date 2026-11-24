@@ -167,18 +167,28 @@ export type Comment = { id: string; author: string; text: string; created: numbe
 
 const KEY = "hypecut_session";
 /** Демо без сервера: веб-версия для показа или сборка с EXPO_PUBLIC_DEMO=1 */
-export const DEMO = Platform.OS === "web" || process.env.EXPO_PUBLIC_DEMO === "1";
+// Веб-версия по умолчанию демо. EXPO_PUBLIC_DEMO=0 делает настоящую веб-версию для своего сервера (тест на своём ПК).
+export const DEMO = process.env.EXPO_PUBLIC_DEMO === "1" || (Platform.OS === "web" && process.env.EXPO_PUBLIC_DEMO !== "0");
 let token: string | null = null;
+
+function webStore(): Storage | null {
+  try { return globalThis.localStorage ?? null; } catch { return null; }
+}
 
 export async function loadToken(): Promise<string | null> {
   if (DEMO) return token;
-  token = await SecureStore.getItemAsync(KEY);
+  if (Platform.OS === "web") token = webStore()?.getItem(KEY) ?? null;
+  else token = await SecureStore.getItemAsync(KEY);
   return token;
 }
 
 export async function setToken(t: string | null): Promise<void> {
   token = t;
   if (DEMO) return;
+  if (Platform.OS === "web") {
+    try { t ? webStore()?.setItem(KEY, t) : webStore()?.removeItem(KEY); } catch { /* приватное окно */ }
+    return;
+  }
   if (t) await SecureStore.setItemAsync(KEY, t);
   else await SecureStore.deleteItemAsync(KEY);
 }

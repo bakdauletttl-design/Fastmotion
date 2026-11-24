@@ -5,7 +5,7 @@ import { api, DEMO } from "./api";
 import { L } from "./i18n";
 
 // Показываем уведомление, даже когда приложение открыто
-if (!DEMO) Notifications.setNotificationHandler({
+if (!DEMO && Platform.OS !== "web") Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldPlaySound: true,
     shouldSetBadge: false,
@@ -16,7 +16,7 @@ if (!DEMO) Notifications.setNotificationHandler({
 
 /** Спрашивает разрешение и отправляет токен телефона на сервер. Тихо ничего не делает, если нельзя. */
 export async function registerPush(): Promise<void> {
-  if (DEMO) return;
+  if (DEMO || Platform.OS === "web") return;
   try {
     if (Platform.OS === "android") {
       await Notifications.setNotificationChannelAsync("clips", {
@@ -40,7 +40,7 @@ export async function registerPush(): Promise<void> {
 
 /** Вызывает onOpen, когда человек нажал на уведомление о клипе. */
 export function onNotificationTap(onOpen: (data: Record<string, unknown>) => void): () => void {
-  if (DEMO) return () => undefined;
+  if (DEMO || Platform.OS === "web") return () => undefined;
   const sub = Notifications.addNotificationResponseReceivedListener((r) =>
     onOpen((r.notification.request.content.data ?? {}) as Record<string, unknown>),
   );
