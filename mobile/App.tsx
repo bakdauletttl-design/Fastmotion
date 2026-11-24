@@ -14,7 +14,7 @@ import Montage from "./src/screens/Montage";
 import Plans from "./src/screens/Plans";
 import Telegram from "./src/screens/Telegram";
 import { SENTRY_DSN } from "./src/config";
-import { c, FONT, Icon, ICON_FONT, IconName, isCalm, setFontsReady, withFont } from "./src/ui";
+import { c, FONT, Frame, Icon, ICON_FONT, IconName, isCalm, setFontsReady, withFont } from "./src/ui";
 import { loadSettings } from "./src/settings";
 import { useFonts } from "expo-font";
 // только нужные толщины, чтобы приложение было легче
@@ -131,7 +131,7 @@ function App() {
   return (
     <SafeAreaView key={look} style={{ flex: 1, backgroundColor: c.bg }}>
       <StatusBar style={c.dark ? "light" : "dark"} />
-      {body}
+      <Frame>{body}</Frame>
     </SafeAreaView>
   );
 }

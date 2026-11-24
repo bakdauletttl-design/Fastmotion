@@ -55,13 +55,17 @@ class SourceRecorder(StreamRecorder):
         session = Streamlink()
         opts = Options({"disable-ads": True}) if self.source.platform == "twitch" else None
         streams = {}
+        err = None
         try:
             streams = session.streams(self.source.url, options=opts) if opts else session.streams(self.source.url)
         except Exception as e:
-            log.info("streamlink не открыл %s: %s", self.source.key, e)
+            err = e
+            log.warning("streamlink не открыл %s: %s", self.source.key, e)
         if not streams:
             direct = _ytdlp_url(self.source.url)
             if not direct:
+                if err is not None:  # не «офлайн», а настоящая ошибка: покажем её в приложении
+                    raise RuntimeError(f"streamlink: {err}")
                 raise StreamOffline()
             streams = session.streams(("hls://" if ".m3u8" in direct else "httpstream://") + direct)
             if not streams:
@@ -424,22 +428,46 @@ class Manager:
         self._factory = worker_factory or (lambda ch: ChannelWorker(
             cfg, db, dispatcher, ch, twitch=twitch, max_height=dispatcher.needs(ch).height))
         self._wake = asyncio.Event()
+        self._overflow: set[str] = set()
 
     def worker(self, key: str) -> ChannelWorker | None:
         return self.workers.get(key)
 
     def status(self, key: str) -> dict:
-        """Идёт ли сейчас эфир у канала и сколько клипов сделано за последние 12 часов."""
+        """Идёт ли сейчас эфир у канала, что с записью и сколько клипов сделано за последние 12 часов."""
         w = self.workers.get(key)
         live = bool(w and w.recorder.live)
-        return {"live": live, "stream_id": w.stream_id if live else None,
+        if w is None:
+            rec = ("max_streams", f"Этот компьютер уже пишет {self.cfg.max_streams} эфира (MAX_STREAMS в config.env)") \
+                if key in self._overflow else ("stopped", "Запись выключена: нет тарифа или закончились часы")
+        else:
+            state = getattr(w.recorder, "state", "") or ""
+            rec = ("recording" if live else "error" if state.startswith("ошибка") else "waiting", state)
+        return {"live": live, "stream_id": w.stream_id if live else None, "rec": rec[0], "rec_text": rec[1],
                 "clips_recent": self.db.clips_since(key, time.time() - 12 * 3600)}
 
     def poke(self) -> None:
         self._wake.set()
 
+    def _log_states(self) -> None:
+        """Пишет в лог каждую смену состояния записи канала: по логу видно, что случилось с эфиром."""
+        seen = getattr(self, "_seen", {})
+        for key in set(self.workers) | self._overflow | set(seen):
+            st = self.status(key) if (key in self.workers or key in self._overflow) else {"rec": "off", "rec_text": "не пишу: Стоп, нет тарифа или часов, или канал удалён"}
+            cur = (st["rec"], st["rec_text"])
+            if seen.get(key) != cur:
+                log.info("Канал %s: %s %s", key, cur[0], cur[1])
+                seen[key] = cur
+        self._seen = seen
+
     async def reconcile(self) -> None:
-        wanted = [ch for ch, _ in self.db.wanted_channels()][: self.cfg.max_streams]
+        every = [ch for ch, _ in self.db.wanted_channels()]
+        wanted = every[: self.cfg.max_streams]
+        self._overflow = set(every[self.cfg.max_streams:])  # нужны, но не влезли: экран скажет почему
+        try:
+            self._log_states()
+        except Exception:
+            pass
         for ch in list(self.workers):
             if ch not in wanted:
                 await self.workers.pop(ch).stop()

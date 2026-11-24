@@ -5,12 +5,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Animated, Easing, Linking, Modal, Pressable, RefreshControl, ScrollView, TextInput, View } from "react-native";
 import { Acceptance, api, Channel, Clip, Me, PlatformId, RejectReason, Source } from "../api";
 import { L } from "../i18n";
-import { c, H1, Icon, isCalm, P, platformColor, platforms } from "../ui";
+import { c, Frame, H1, Icon, isCalm, P, platformColor, platforms } from "../ui";
 import Channels from "./Channels";
 import { streamClock } from "./Clips";
 import CreateClips from "./CreateClips";
 import EfirAll from "./EfirAll";
-import { CutButton, Decide, hoursOf, hrs, HoursNote } from "./EfirParts";
+import { ChannelBar, CutButton, Decide, hoursOf, hrs, HoursNote, recState } from "./EfirParts";
+import Live from "./Live";
 import Editor from "./Editor";
 import Scrub, { justScrubbed } from "./Scrub";
 
@@ -141,9 +142,10 @@ function Pulse({ children }: { children: React.ReactNode }) {
 }
 
 /** Шаг 2. Канал есть, клипов ещё нет: показываем, что HypeCut работает, и что можно сделать самому. */
-function Watching({ me, onAll, onClip }: { me: Me; onAll: () => void; onClip: () => void }) {
+function Watching({ me, onAll, onClip, onWatch, onChange }: { me: Me; onAll: () => void; onClip: () => void; onWatch: (ch: Channel) => void; onChange: () => void }) {
   const ch = me.channels.find((x) => x.recording) ?? me.channels.find((x) => x.live) ?? me.channels[0];
-  const state = ch.recording ? L("идёт", "on", "жүріп жатыр") : ch.live ? L("подключаюсь…", "connecting…") : L("ждём эфир", "waiting for stream");
+  const state = ch.paused ? L("остановлена", "stopped", "тоқтатылды") : ch.recording ? L("идёт", "on", "жүріп жатыр")
+    : ch.live ? L("не идёт", "not running", "жүріп жатқан жоқ") : L("ждём эфир", "waiting for stream");
   const rows = [
     [L("Запись эфира", "Recording", "Эфир жазбасы"), state],
     [L("Чат", "Chat", "Чат"), ch.platform === "twitch" ? (ch.recording ? L("слушаю", "listening") : "—") : L("только звук", "audio only")],
@@ -178,6 +180,7 @@ function Watching({ me, onAll, onClip }: { me: Me; onAll: () => void; onClip: ()
       <View>
         {rows.map(([a, b]) => <Line key={a} title={a} value={b} />)}
       </View>
+      <ChannelBar ch={ch} onChange={onChange} onWatch={() => onWatch(ch)} />
       {ch.recording && <CutButton ch={ch} onDone={onClip} />}
       {!me.telegram_linked && (
         <Pressable onPress={telegram} style={{ alignItems: "center" }}>
@@ -200,6 +203,7 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
   const [manage, setManage] = useState(false);
   const [create, setCreate] = useState(false);
   const [sources, setSources] = useState<Source[]>([]);
+  const [watch, setWatch] = useState<Channel | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -220,7 +224,7 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
   }
 
   const list = clips ?? [];
-  const live = me.channels.find((x) => x.recording) ?? me.channels.find((x) => x.live) ?? null;
+  const live = me.channels.find((x) => x.recording) ?? me.channels.find((x) => x.live) ?? me.channels.find((x) => x.paused) ?? null;
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const found = list.filter((x) => x.kind !== "user" && x.created >= today.getTime() / 1000);
   const pending = list.filter((x) => (x.status ?? "pending") === "pending").sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
@@ -232,14 +236,14 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
   if (!me.channels.length && !sources.length) {
     body = <FirstRun onChange={onChange} onUpload={() => setCreate(true)} onUpgrade={onUpgrade} />;
   } else if (clips !== null && !list.length && me.channels.length) {
-    body = <Watching me={me} onAll={() => setManage(true)} onClip={load} />;
+    body = <Watching me={me} onAll={() => setManage(true)} onClip={load} onWatch={setWatch} onChange={onChange} />;
   } else {
     body = (
       <View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           {live ? (
             <>
-              {live.live && <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: c.danger }} />}
+              {live.live && <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: live.recording ? c.danger : c.dim }} />}
               <P style={{ fontWeight: "600", flex: 1 }} numberOfLines={1}>{live.display ?? live.name.replace(/^@/, "")}</P>
               {live.live_since ? <P dim style={{ fontSize: 14 }}>{uptime(live.live_since)}</P> : null}
             </>
@@ -251,7 +255,9 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
           </Pressable>
         </View>
 
-        <View style={{ marginTop: 40, gap: 6 }}>
+        {live && <View style={{ marginTop: 14 }}><ChannelBar ch={live} onChange={onChange} onWatch={live.live ? () => setWatch(live) : undefined} /></View>}
+
+        <View style={{ marginTop: 32, gap: 6 }}>
           <H1 style={{ fontSize: 34, fontWeight: "600" }}>
             {found.length} {L(plural(found.length, "момент", "момента", "моментов"), found.length === 1 ? "moment" : "moments", "сәт")}
           </H1>
@@ -260,7 +266,8 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
 
         {best ? (
           <View style={{ marginTop: 22 }}>
-            <Pressable onPress={() => !justScrubbed() && setEditing(best)} style={{ borderRadius: 14, overflow: "hidden" }}>
+            <Pressable onPress={() => !justScrubbed() && setEditing(best)}
+                       style={{ borderRadius: 12, overflow: "hidden", width: "100%", maxWidth: 420, alignSelf: "center" }}>
               <Scrub clip={best} />
             </Pressable>
             <P style={{ fontSize: 19, fontWeight: "600", marginTop: 18 }} numberOfLines={2}>{best.title ?? best.channel}</P>
@@ -276,6 +283,7 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
           <P dim style={{ marginTop: 22, fontSize: 14, lineHeight: 21 }}>
             {live?.recording
               ? L("Все моменты разобраны. Новые появятся здесь сами.", "All caught up. New moments will appear here.")
+              : live?.live || live?.paused ? recState(live).text
               : L("Как только стример включит эфир, HypeCut сам начнёт искать моменты.", "As soon as a streamer goes live, HypeCut starts finding moments.")}
           </P>
         )}
@@ -303,10 +311,10 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
       </ScrollView>
 
       <Modal visible={all} animationType="slide" onRequestClose={() => setAll(false)}>
-        <View style={{ flex: 1, backgroundColor: c.bg, padding: 16 }}>
+        <View style={{ flex: 1, backgroundColor: c.bg, padding: 16 }}><Frame>
           <EfirAll me={me} onChange={onChange} onUpgrade={() => { setAll(false); onUpgrade(); }}
                    onClips={() => { setAll(false); onClips(); }} onClose={() => { setAll(false); load(); }} />
-        </View>
+        </Frame></View>
       </Modal>
       <Modal visible={!!editing} animationType="slide" onRequestClose={() => setEditing(null)}>
         {editing && <Editor clip={editing} me={me} onClose={() => setEditing(null)} />}
@@ -317,9 +325,12 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
                      onPlans={() => { setCreate(false); onUpgrade(); }} />
       </Modal>
       <Modal visible={manage} animationType="slide" onRequestClose={() => setManage(false)}>
-        <View style={{ flex: 1, backgroundColor: c.bg, padding: 16 }}>
+        <View style={{ flex: 1, backgroundColor: c.bg, padding: 16 }}><Frame>
           <Channels me={me} onChange={onChange} onClose={() => setManage(false)} onUpgrade={() => { setManage(false); onUpgrade(); }} />
-        </View>
+        </Frame></View>
+      </Modal>
+      <Modal visible={!!watch} animationType="slide" onRequestClose={() => setWatch(null)}>
+        {watch && <Live channel={me.channels.find((x) => x.key === watch.key) ?? watch} me={me} onClose={() => { setWatch(null); load(); }} />}
       </Modal>
     </View>
   );

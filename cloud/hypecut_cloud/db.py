@@ -230,12 +230,12 @@ class DB:
     def _migrate(self) -> None:
         """Добавляет новые колонки в старую базу, чтобы обновление сервера не теряло данные."""
         types = {"trim_start": "REAL DEFAULT 0", "trim_end": "REAL DEFAULT 0", "height": "INTEGER",
-                 "fav": "INTEGER DEFAULT 0", "score": "INTEGER", "stream_at": "REAL", "viewer_clips": "INTEGER"}
+                 "fav": "INTEGER DEFAULT 0", "score": "INTEGER", "stream_at": "REAL", "viewer_clips": "INTEGER", "paused": "INTEGER DEFAULT 0"}
         for table, cols in (("clips", ("title", "transcript", "words", "height", "trim_start", "trim_end",
                                        # клипы из длинных видео: откуда и почему AI выбрал момент
                                        "source_id", "highlight_id", "scenario", "score", "status", "speaker",
                                        "quote", "emotion", "signals", "stream_at", "cam", "viewer_clips")),
-                            ("users", ("lang",)), ("deliveries", ("fav",))):
+                            ("users", ("lang",)), ("deliveries", ("fav",)), ("follows", ("paused",))):
             have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             for col in cols:
                 if col not in have:
@@ -374,7 +374,7 @@ class DB:
             if old and old["id"] != uid:
                 self.x("UPDATE users SET telegram_chat_id=NULL WHERE id=?", (old["id"],))
                 if old["provider"] == "telegram":
-                    self.x("INSERT OR IGNORE INTO follows SELECT ?, channel, created FROM follows "
+                    self.x("INSERT OR IGNORE INTO follows (user_id, channel, created) SELECT ?, channel, created FROM follows "
                            "WHERE user_id=?", (uid, old["id"]))
                     self.delete_user(old["id"])
             self.x("UPDATE users SET telegram_chat_id=NULL WHERE id=?", (uid,))
@@ -399,7 +399,7 @@ class DB:
             return "exists"
         if len(current) >= plan.channels:
             return "limit"
-        self.x("INSERT INTO follows VALUES (?,?,?)", (uid, channel, time.time()))
+        self.x("INSERT INTO follows (user_id, channel, created) VALUES (?,?,?)", (uid, channel, time.time()))
         return "ok"
 
     def unfollow(self, uid: int, channel: str) -> bool:
@@ -408,7 +408,18 @@ class DB:
         return len(self.follows(uid)) < before
 
     def followers(self, channel: str) -> list[sqlite3.Row]:
-        return self.q("SELECT u.* FROM users u JOIN follows f ON f.user_id=u.id WHERE f.channel=?", (channel,))
+        """Кто сейчас ждёт клипы с канала. Кто нажал «Стоп», не считается: ему не пишем, не шлём и часы не тратим."""
+        return self.q("SELECT u.* FROM users u JOIN follows f ON f.user_id=u.id WHERE f.channel=? AND COALESCE(f.paused, 0)=0",
+                      (channel,))
+
+    def set_paused(self, uid: int, channel: str, on: bool) -> bool:
+        if channel not in self.follows(uid):
+            return False
+        self.x("UPDATE follows SET paused=? WHERE user_id=? AND channel=?", (1 if on else 0, uid, channel))
+        return True
+
+    def paused(self, uid: int) -> set[str]:
+        return {r["channel"] for r in self.q("SELECT channel FROM follows WHERE user_id=? AND paused=1", (uid,))}
 
     def wanted_channels(self, now: float | None = None) -> list[tuple[str, bool]]:
         """Каналы, которые нужно записывать: (канал, есть ли подписчик Pro). Только у кого действует тариф.
@@ -416,7 +427,7 @@ class DB:
         now = now or time.time()
         result: dict[str, bool] = {}
         for r in self.q("SELECT f.channel, u.* FROM follows f JOIN users u ON u.id=f.user_id "
-                        "WHERE f.channel NOT IN (SELECT channel FROM blocked_channels)"):
+                        "WHERE COALESCE(f.paused, 0)=0 AND f.channel NOT IN (SELECT channel FROM blocked_channels)"):
             plan = effective_plan(r["plan"], r["plan_until"], r["trial_until"], now)
             if plan is None:
                 continue

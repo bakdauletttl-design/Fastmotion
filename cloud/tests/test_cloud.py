@@ -587,3 +587,41 @@ def test_hours_out_stops_recording_and_notifies(tmp_path):
     d = Dispatcher(Config(data_dir=tmp_path), db, None, push=Push())
     assert asyncio.run(d.hours_out(db.user(a))) and not asyncio.run(d.hours_out(db.user(a)))
     assert sent == [([a], "Часы обработки закончились")]
+
+
+def test_pause_channel_stops_recording_and_hours(tmp_path):
+    db = DB(tmp_path / "p.db")
+    a = db.upsert_user("dev", "a", None, "a")["id"]
+    db.set_plan(a, "standard", time.time() + 86400)
+    db.follow(a, "twitch:owl")
+    assert [ch for ch, _ in db.wanted_channels()] == ["twitch:owl"]
+    assert db.set_paused(a, "twitch:owl", True) and db.paused(a) == {"twitch:owl"}
+    assert db.wanted_channels() == [] and db.followers("twitch:owl") == []
+    assert db.set_paused(a, "twitch:owl", False) and db.followers("twitch:owl")
+    assert not db.set_paused(a, "twitch:nope", True)
+
+
+def test_aspect_formats_keep_16x9_whole(tmp_path):
+    from hypecut_cloud import enhance
+    src = tmp_path / "s.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "1",
+                    "-c:v", "libx264", str(src)], check=True)
+    sizes = {}
+    for a in ("16:9", "1:1", "4:5", "4:3"):
+        out = enhance.make_horizontal(src, tmp_path / f"{a.replace(':', 'x')}.mp4", 720, 0, 1, a)
+        p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height",
+                            "-of", "csv=p=0", str(out)], capture_output=True, text=True)
+        sizes[a] = p.stdout.strip()
+    assert sizes == {"16:9": "1280,720", "1:1": "720,720", "4:5": "576,720", "4:3": "960,720"}
+
+
+def test_diag_only_in_dev_mode(tmp_path, monkeypatch):
+    monkeypatch.setenv("HYPECUT_DATA", str(tmp_path))
+    monkeypatch.setenv("DEV_LOGIN", "1")
+    cfg = Config()
+    db = DB(tmp_path / "d.db")
+    (tmp_path / "hypecut-log.txt").write_text("x TELEGRAM token=abc123\nКанал twitch:owl: waiting\n", encoding="utf-8")
+    r = TestClient(create_app(cfg, db, status=lambda k: {"rec": "waiting", "rec_text": "ok", "live": False})).get("/diag")
+    assert r.status_code == 200 and "MAX_STREAMS" in r.text and "abc123" not in r.text and "twitch:owl" in r.text
+    monkeypatch.setenv("DEV_LOGIN", "0")
+    assert TestClient(create_app(Config(), db)).get("/diag").status_code == 404

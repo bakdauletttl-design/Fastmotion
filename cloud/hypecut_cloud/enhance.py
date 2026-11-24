@@ -390,11 +390,24 @@ def make_vertical(src: Path, out: Path, words: list[Word] | None = None, height:
     return out
 
 
-def make_horizontal(src: Path, out: Path, height: int, ss: float = 0.0, t: float | None = None) -> Path | None:
-    """Обычная 16:9 версия нужного качества и длины."""
+ASPECTS = {"16:9": (16, 9), "1:1": (1, 1), "4:5": (4, 5), "3:4": (3, 4), "4:3": (4, 3), "5:4": (5, 4)}
+
+
+def aspect_filter(aspect: str | None, height: int) -> str:
+    """16:9 — кадр целиком, без обрезки. Другие форматы: вырезаем середину кадра нужной формы и масштабируем."""
+    a, b = ASPECTS.get(aspect or "16:9", (16, 9))
+    if (a, b) == (16, 9):
+        return f"scale=-2:{height},setsar=1"
+    return (f"crop='min(iw,ih*{a}/{b})':'min(ih,iw*{b}/{a})',"
+            f"scale={int(height * a / b) // 2 * 2}:{height // 2 * 2},setsar=1")
+
+
+def make_horizontal(src: Path, out: Path, height: int, ss: float = 0.0, t: float | None = None,
+                    aspect: str | None = None) -> Path | None:
+    """Обычная 16:9 версия нужного качества и длины (или 1:1, 4:5, 3:4, 4:3, 5:4 из середины кадра)."""
     cut = (["-ss", f"{ss:.2f}"] if ss else []) + (["-t", f"{t:.2f}"] if t else [])
     p = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", *cut, "-i", str(src),
-                        "-vf", f"scale=-2:{height},setsar=1", "-c:v", "libx264", "-preset", "veryfast",
+                        "-vf", aspect_filter(aspect, height), "-c:v", "libx264", "-preset", "veryfast",
                         "-crf", "21", *rate_args(height), "-pix_fmt", "yuv420p",
                         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)], capture_output=True)
     if p.returncode != 0 or not out.exists():

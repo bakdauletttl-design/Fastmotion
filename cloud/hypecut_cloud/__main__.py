@@ -30,6 +30,15 @@ async def main() -> None:
         import sentry_sdk
         sentry_sdk.init(dsn=os.environ["SENTRY_DSN"], traces_sample_rate=0.05, send_default_pii=False)
     cfg = Config()
+    # лог в файл: его можно прислать, если что-то не работает (http://localhost:8080/diag показывает конец)
+    try:
+        from logging.handlers import RotatingFileHandler
+        cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        fh = RotatingFileHandler(cfg.data_dir / "hypecut-log.txt", maxBytes=2_000_000, backupCount=2, encoding="utf-8")
+        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logging.getLogger().addHandler(fh)
+    except OSError:
+        log.warning("Не получилось создать файл лога")
     if not os.environ.get("JWT_SECRET"):
         log.warning("JWT_SECRET не задан: после перезапуска всем придётся войти заново")
     cfg.clips_dir.mkdir(parents=True, exist_ok=True)

@@ -68,6 +68,9 @@ export type Channel = {
   on_air?: boolean; // по данным площадки стример в эфире
   recording?: boolean; // HypeCut уже пишет эфир и ищет моменты
   exists?: boolean; // такой канал есть на площадке
+  paused?: boolean; // нажат «Стоп»: не пишем, не шлём, часы не тратим
+  rec?: "recording" | "waiting" | "error" | "max_streams" | "stopped" | "paused" | "no_hours" | "no_plan";
+  rec_text?: string; // что сейчас с записью, понятными словами
 };
 
 export type Found = {
@@ -261,6 +264,7 @@ export const api = {
   telegramLink: () => call<{ url: string; app_url: string }>("POST", "/telegram/link"),
   addChannel: (channel: string, platform: PlatformId) =>
     call<Channel[]>("POST", "/channels", { channel, platform }),
+  pauseChannel: (key: string, on: boolean) => call<Channel[]>("POST", `/channels/${encodeURIComponent(key)}/pause`, { on }),
   removeChannel: (key: string) => call<Channel[]>("DELETE", `/channels/${encodeURIComponent(key)}`),
   clips: () => call<Clip[]>("GET", "/clips"),
   plans: () => call<Plan[]>("GET", "/plans"),

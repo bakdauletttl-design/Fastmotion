@@ -131,6 +131,12 @@ export function Screen(p: { children: React.ReactNode; style?: ViewStyle }) {
 
 export { withFont };
 
+/** На широком экране ПК приложение не растягивается во всю ширину: колонка как на телефоне, по центру. */
+export const WEB_MAX = 560;
+export function Frame({ children, max = WEB_MAX }: { children: React.ReactNode; max?: number }) {
+  return <View style={{ flex: 1, width: "100%", maxWidth: max, alignSelf: "center" }}>{children}</View>;
+}
+
 const makeStyles = () => ({
   screen: { flex: 1, backgroundColor: c.bg, paddingHorizontal: 20 },
   h1: { color: c.fg, fontSize: 26, fontWeight: isCalm() ? "600" : "700", letterSpacing: -0.5, marginBottom: 4 },

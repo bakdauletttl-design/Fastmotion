@@ -1,14 +1,14 @@
 import { Image } from "expo-image";
 import { useVideoPlayer, VideoView } from "expo-video";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, FlatList, Modal, Platform, Pressable, RefreshControl, Share, View } from "react-native";
+import { Alert, FlatList, Modal, Platform, Pressable, RefreshControl, Share, useWindowDimensions, View } from "react-native";
 import { api, Clip, Me, withToken } from "../api";
 import { useReel } from "../highlights";
 import { saveToGallery as download } from "../save";
 import Editor from "./Editor";
 import Highlights from "./Highlights";
 import Scrub, { justScrubbed } from "./Scrub";
-import { Button, c, Chips, H1, Icon, P, s, Tag } from "../ui";
+import { Button, c, Chips, Frame, H1, Icon, P, s, Tag } from "../ui";
 import { L, locale } from "../i18n";
 
 const kinds = (): Record<string, string> => ({
@@ -53,6 +53,7 @@ function Player({ clip, onClose, onEdit }: { clip: Clip; onClose: () => void; on
     clip.rating = next;
     api.rate(clip.id, next).catch(() => null);
   }
+  const win = useWindowDimensions();
   const url = withToken(vertical && clip.vertical ? clip.vertical : clip.video);
   const player = useVideoPlayer(url, (p) => {
     p.loop = true;
@@ -79,7 +80,9 @@ function Player({ clip, onClose, onEdit }: { clip: Clip; onClose: () => void; on
         </View>
         <Pressable hitSlop={10} onPress={onClose}><Icon name="close" size={26} /></Pressable>
       </View>
-      <View style={{ flex: 1, maxHeight: vertical ? 560 : 260, borderRadius: 12, overflow: "hidden", backgroundColor: "#000" }}>
+      {/* рамка ровно по форме видео: 16:9 показывается целиком, ничего не обрезается */}
+      <View style={{ width: vertical ? Math.min(win.height * 0.58, 560) * 9 / 16 : "100%", maxWidth: 720, alignSelf: "center",
+                     aspectRatio: vertical ? 9 / 16 : 16 / 9, borderRadius: 12, overflow: "hidden", backgroundColor: "#000" }}>
         <VideoView player={player} style={{ flex: 1 }} contentFit="contain" nativeControls playsInline />
         {clip.messages.length > 0 && (
           <View pointerEvents="none" style={{ position: "absolute", left: 12, right: 12, bottom: 56, gap: 6 }}>
@@ -263,7 +266,9 @@ export default function Clips({ me }: { me: Me | null }) {
         )}
       />
       <Modal visible={!!open} animationType="slide" onRequestClose={() => setOpen(null)}>
-        {open && <Player clip={open} onClose={() => setOpen(null)} onEdit={() => { setEditing(open); setOpen(null); }} />}
+        {open && <View style={{ flex: 1, backgroundColor: c.bg }}><Frame max={760}>
+          <Player clip={open} onClose={() => setOpen(null)} onEdit={() => { setEditing(open); setOpen(null); }} />
+        </Frame></View>}
       </Modal>
       <Modal visible={!!editing} animationType="slide" onRequestClose={() => setEditing(null)}>
         {editing && <Editor clip={editing} me={me} onClose={() => { setEditing(null); load(); }} />}

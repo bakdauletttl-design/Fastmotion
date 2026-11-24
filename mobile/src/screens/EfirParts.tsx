@@ -131,3 +131,47 @@ export function HoursNote({ me, onUpgrade }: { me: Me; onUpgrade: () => void }) 
     </Pressable>
   );
 }
+
+/** Что сейчас с записью канала, простыми словами. */
+export function recState(ch: Channel): { text: string; ok: boolean } {
+  if (ch.paused) return { text: L("Остановлено: не пишу, часы не тратятся", "Stopped: not recording, no hours used", "Тоқтатылды: жазбаймын, сағат жұмсалмайды"), ok: false };
+  if (ch.recording) return { text: L("Идёт запись, ищу моменты", "Recording, finding moments", "Жазып жатырмын"), ok: true };
+  if (ch.live) return { text: ch.rec_text || L("Стример в эфире, подключаюсь к записи…", "Streamer is live, connecting…"), ok: false };
+  return { text: L("Стример не в эфире, жду начала", "Streamer is offline, waiting", "Стример эфирде емес, күтемін"), ok: false };
+}
+
+/** Строка канала: статус записи + «Смотреть» + «Стоп / Продолжить». Стоп выключает запись канала, часы не тратятся. */
+export function ChannelBar({ ch, onWatch, onChange }: { ch: Channel; onWatch?: () => void; onChange: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const st = recState(ch);
+  async function toggle() {
+    setBusy(true); setErr(null);
+    try { await api.pauseChannel(ch.key, !ch.paused); onChange(); }
+    catch (e: any) { setErr(String(e?.message ?? e)); }
+    setBusy(false);
+  }
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: st.ok ? c.danger : c.dim }} />
+        <P dim style={{ fontSize: 13, flex: 1 }}>{st.text}</P>
+      </View>
+      <View style={{ flexDirection: "row", gap: 10 }}>
+        {onWatch && (
+          <Pressable onPress={onWatch} style={({ pressed }) => ({ flex: 1, height: 40, borderRadius: 10, borderWidth: 1, borderColor: c.line,
+                     flexDirection: "row", gap: 6, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.6 : 1 })}>
+            <Icon name="play-outline" size={16} color={c.fg} />
+            <P style={{ fontSize: 14 }}>{L("Смотреть эфир", "Watch stream", "Эфирді көру")}</P>
+          </Pressable>
+        )}
+        <Pressable disabled={busy} onPress={toggle} style={({ pressed }) => ({ flex: 1, height: 40, borderRadius: 10, borderWidth: 1, borderColor: c.line,
+                   flexDirection: "row", gap: 6, alignItems: "center", justifyContent: "center", opacity: pressed || busy ? 0.6 : 1 })}>
+          <Icon name={ch.paused ? "play" : "stop"} size={14} color={ch.paused ? c.fg : c.danger} />
+          <P style={{ fontSize: 14 }}>{ch.paused ? L("Продолжить", "Resume", "Жалғастыру") : L("Стоп", "Stop", "Тоқтату")}</P>
+        </Pressable>
+      </View>
+      {err && <P style={{ color: c.danger, fontSize: 13 }}>{err}</P>}
+    </View>
+  );
+}

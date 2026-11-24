@@ -106,6 +106,12 @@ export default function Channels({ me, onChange, onUpgrade, onClose }: { me: Me;
     setBusy(null);
   }
 
+  async function pause(ch: Channel) {
+    setMenu(null);
+    await api.pauseChannel(ch.key, !ch.paused).catch(() => null);
+    onChange();
+  }
+
   async function remove(ch: Channel) {
     setMenu(null);
     await api.removeChannel(ch.key).catch(() => null);
@@ -155,6 +161,8 @@ export default function Channels({ me, onChange, onUpgrade, onClose }: { me: Me;
               {ch.live ? (
                 <P style={{ fontSize: 13, color: c.danger }}>● {L("в эфире", "live", "эфирде")}{ch.viewers != null ? ` · ${views(ch.viewers)} ${L(zr(ch.viewers), "viewers")}` : ""}</P>
               ) : <P dim style={{ fontSize: 13 }}>{ch.platform_title} · {L("офлайн", "offline", "офлайн")}</P>}
+              {ch.paused ? <P dim style={{ fontSize: 12 }}>{L("Остановлено, часы не тратятся", "Stopped, no hours used")}</P>
+                : ch.live && !ch.recording && ch.rec_text ? <P dim style={{ fontSize: 12 }} numberOfLines={2}>{ch.rec_text}</P> : null}
             </View>
             <Icon name="ellipsis-horizontal" size={20} color={c.dim} />
           </Pressable>
@@ -207,6 +215,7 @@ export default function Channels({ me, onChange, onUpgrade, onClose }: { me: Me;
             <Pressable style={{ backgroundColor: c.card, borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 20, paddingBottom: 32, gap: 4 }}>
               <P style={{ fontWeight: "600", marginBottom: 8 }}>{menu.display ?? menu.name.replace(/^@/, "")}</P>
               {menu.live && <Sheet icon="play-outline" title={L("Смотреть эфир", "Watch stream", "Эфирді көру")} onPress={() => { setWatching(menu); setMenu(null); }} />}
+              <Sheet icon={menu.paused ? "play" : "stop"} title={menu.paused ? L("Продолжить запись", "Resume recording", "Жазуды жалғастыру") : L("Стоп: не записывать", "Stop recording", "Тоқтату")} onPress={() => pause(menu)} />
               <Sheet icon="open-outline" title={L("Открыть канал", "Open channel", "Арнаны ашу")} onPress={() => { Linking.openURL(menu.url); setMenu(null); }} />
               <Sheet icon="trash-outline" title={L("Удалить из моих каналов", "Remove from my channels", "Өшіру")} danger onPress={() => remove(menu)} />
             </Pressable>

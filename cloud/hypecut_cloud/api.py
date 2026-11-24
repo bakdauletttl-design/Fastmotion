@@ -139,6 +139,7 @@ class EditIn(Style):
     start: float = 0               # секунда начала внутри клипа
     end: float | None = None       # секунда конца (None: до конца)
     vertical: bool = True          # 9:16: вебка сверху, игра снизу
+    aspect: str | None = None      # без vertical: 16:9 (целиком), 1:1, 4:5, 3:4, 4:3, 5:4
     subtitles: bool = True
     title: str | None = None       # None: заголовок клипа, "": без заголовка
     words: list[tuple[float, float, str]] | None = None  # исправленные субтитры (секунды исходного клипа)
@@ -153,6 +154,7 @@ class PartIn(BaseModel):
 class HighlightIn(Style):
     parts: list[PartIn]
     vertical: bool = True
+    aspect: str | None = None
     subtitles: bool = True
     title: str | None = None
     transition: str = "none"       # none | fade | slide | zoom | wipe | flash
@@ -315,16 +317,29 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
 
     def channels_of(uid: int) -> list[dict]:
         out = []
+        paused = db.paused(uid)
+        user = db.user(uid)
+        plan = db.plan_of(user) if user else None
+        no_hours = bool(plan and plan.hours is not None and (db.hours_left(uid, plan) or 0) <= 0)
         for k in db.follows(uid):
             st = status(k) if status else {"live": False, "clips_recent": db.clips_since(k, time.time() - 12 * 3600)}
             sid = st.pop("stream_id", None)
             # сколько клипов этого эфира уже пришло человеку: лимит тарифа считается за стрим
             st["my_clips_stream"] = db.received_in_stream(uid, sid) if sid else 0
+            st["paused"] = k in paused
+            # почему не пишем: экран показывает это вместо загадочного «не в эфире»
+            if k in paused:
+                st["rec"], st["rec_text"] = "paused", "На паузе: ты нажал «Стоп». Часы не тратятся"
+            elif no_hours:
+                st["rec"], st["rec_text"] = "no_hours", "Часы обработки закончились: запись остановлена"
+            elif plan is None:
+                st["rec"], st["rec_text"] = "no_plan", "Нужен тариф, чтобы HypeCut писал эфир"
             out.append({**from_key(k).public(), **st})
         # эфир, зрители, название и игра с Twitch (без ключей); запись у нас может начаться на 10-30 секунд позже
         names = [x["name"] for x in out if x["platform"] == "twitch"]
         info = twitch.public_info(names) if names and hasattr(twitch, "public_info") else {}
         for x in out:
+            x["recording"] = bool(x.get("live")) and not x["paused"]  # мы уже пишем эфир и ищем моменты
             i = info.get(x["name"].lower()) if x["platform"] == "twitch" else None
             if not i:
                 continue
@@ -334,8 +349,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
                 x["display"] = i["display"]
             x["exists"] = i.get("exists", True)
             x["on_air"] = bool(i.get("live"))           # стример в эфире по данным Twitch
-            x["recording"] = bool(x.get("live"))       # мы уже пишем эфир и ищем моменты
-            x["live"] = x["recording"] or x["on_air"]
+            x["live"] = bool(x.get("live")) or x["on_air"]
             if i.get("live"):
                 x.update(viewers=i.get("viewers"), live_since=i.get("live_since"), title=i.get("title"), game=i.get("game"))
         return with_avatars(out)
@@ -363,6 +377,42 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     @app.get("/health")
     def health():
         return {"ok": True, "time": time.time()}
+
+    @app.get("/diag", include_in_schema=False)
+    def diag():
+        """Только в тестовом режиме на своём ПК: что с записью каналов и конец лога. Текст можно скопировать и прислать."""
+        if not cfg.dev_login:
+            raise HTTPException(404)
+        import shutil
+        import subprocess
+        out = ["HypeCut: диагностика", time.strftime("%Y-%m-%d %H:%M:%S"), ""]
+        for tool in ("ffmpeg", "streamlink", "yt-dlp"):
+            import sys
+            path = shutil.which(tool) or shutil.which(tool, path=str(Path(sys.executable).parent))
+            ver = ""
+            if path:
+                try:
+                    ver = subprocess.run([path, "-version" if tool == "ffmpeg" else "--version"], capture_output=True,
+                                         text=True, timeout=10).stdout.splitlines()[0]
+                except Exception as e:  # noqa: BLE001
+                    ver = f"не запускается: {e}"
+            out.append(f"{tool}: {ver or 'НЕ НАЙДЕН'}")
+        out.append(f"MAX_STREAMS: {cfg.max_streams}")
+        out.append("")
+        out.append("Каналы, которые нужно писать (есть тариф и часы, не на паузе):")
+        wanted = [ch for ch, _ in db.wanted_channels()]
+        for ch in wanted:
+            st = status(ch) if status else {}
+            out.append(f"  {ch}: {st.get('rec', '?')} | {st.get('rec_text', '')} | live={st.get('live')}")
+        if not wanted:
+            out.append("  нет: проверь тариф (Профиль), часы и что канал не на «Стоп»")
+        out.append("")
+        out.append("Конец лога (data/hypecut-log.txt):")
+        f = cfg.data_dir / "hypecut-log.txt"
+        if f.exists():
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()[-150:]
+            out += [re.sub(r"(token|secret|key)=\S+", r"\1=***", x, flags=re.I) for x in lines]
+        return Response("\n".join(out), media_type="text/plain; charset=utf-8")
 
     static = Path(__file__).parent / "static"
 
@@ -478,6 +528,14 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         if res in errors:
             code, text = errors[res]
             raise HTTPException(code, text)
+        on_change()
+        return channels_of(user["id"])
+
+    @app.post("/channels/{key}/pause")
+    def pause_channel(key: str, body: FavIn, user=Depends(current_user)):
+        """«Стоп» / «Продолжить»: пока канал на паузе, HypeCut его не пишет, клипы не шлёт и часы не тратит."""
+        if not db.set_paused(user["id"], key, body.on):
+            raise HTTPException(404, "Канал не найден")
         on_change()
         return channels_of(user["id"])
 
@@ -740,7 +798,8 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         return out
 
     async def render(c, user, start: float, end: float | None, vertical: bool, subtitles: bool,
-                     title: str | None, font: str = "classic", words: list | None = None, colors: dict | None = None):
+                     title: str | None, font: str = "classic", words: list | None = None, colors: dict | None = None,
+                     aspect: str | None = None):
         """Смонтированная версия куска клипа. Одинаковые настройки не монтируются второй раз."""
         plan = db.plan_of(user) or PLANS["trial"]
         full = c["duration"] or 0
@@ -753,8 +812,9 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         font = font if font in enhance.FONTS else "classic"
         words = [list(w) for w in words] if words is not None else json.loads(c["words"] or "[]")
         h = variants.want_for(plan, c).height
+        aspect = None if vertical or aspect not in enhance.ASPECTS or aspect == "16:9" else aspect
         key = json.dumps([round(start, 1), round(end, 1), vertical, subtitles, title, h, font,
-                          words if subtitles else None, colors], ensure_ascii=False)
+                          words if subtitles else None, colors] + ([aspect] if aspect else []), ensure_ascii=False)
         eid = hashlib.sha1(key.encode()).hexdigest()[:10]
         out = cfg.clips_dir / f"{c['id']}.vE{eid}.mp4"
         if not out.exists():
@@ -767,7 +827,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
                 done = await asyncio.to_thread(enhance.make_vertical, src, out, ws, h, start, end - start,
                                                title, moment, font, True, colors)
             else:
-                done = await asyncio.to_thread(enhance.make_horizontal, src, out, h, start, end - start)
+                done = await asyncio.to_thread(enhance.make_horizontal, src, out, h, start, end - start, aspect)
             if done is None:
                 raise HTTPException(500, "Не получилось смонтировать клип")
         return eid, out, round(end - start, 1)
@@ -777,7 +837,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         """Быстрый монтаж: обрезка, вертикаль (вебка сверху, игра снизу), субтитры, заголовок."""
         c = my_clip(clip_id, user)
         eid, base, dur = await render(c, user, body.start, body.end, body.vertical, body.subtitles, body.title,
-                                      body.font, body.words, body.colors())
+                                      body.font, body.words, body.colors(), body.aspect)
         extra = hashlib.sha1(f"{body.music}|{body.music_volume:.2f}|{body.overlay}|{body.overlay_pos}".encode()).hexdigest()[:4]
         if body.music or body.overlay:
             eid = (eid[:6] + extra)
@@ -795,7 +855,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         for i, part in enumerate(body.parts):
             c = my_clip(part.clip, user)
             _, path, dur = await render(c, user, part.start, part.end, body.vertical, body.subtitles,
-                                        body.title if i == 0 else "", body.font, None, body.colors())
+                                        body.title if i == 0 else "", body.font, None, body.colors(), body.aspect)
             files.append(path)
             total += dur
         hid = hashlib.sha1(f"{user['id']}|{[str(f.name) for f in files]}|{body.transition}|{body.music}|"

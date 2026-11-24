@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Linking, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { api, Channel, Clip, Me, RejectReason, Source } from "../api";
-import { CutButton, Decide } from "./EfirParts";
+import { CutButton, Decide, recState } from "./EfirParts";
 import { L } from "../i18n";
 import { Button, c, H1, Icon, P, platformColor, s, Tag } from "../ui";
 import Channels from "./Channels";
@@ -72,8 +72,7 @@ function LiveCard({ ch, clips, onWatch }: { ch: Channel; clips: Clip[]; onWatch:
             ? L("HypeCut пишет эфир и ищет моменты: всплеск чата, громкий звук, !clip от зрителей",
                 "HypeCut is recording and looking for moments: chat spikes, loud audio, viewers' !clip",
                 "HypeCut эфирді жазып, сәттерді іздеп жатыр")
-            : L("Подключаюсь к записи эфира, обычно до минуты…", "Connecting to the stream, usually under a minute…",
-                "Эфирге қосылып жатырмын…")}
+            : recState(ch).text}
         </P>
       </View>
       <View style={{ flexDirection: "row", gap: 8 }}>

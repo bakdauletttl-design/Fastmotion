@@ -43,6 +43,7 @@ class StreamRecorder:
         self.buffer_seconds = buffer_seconds
         self.segments: list[Segment] = []
         self.live = False
+        self.state = "жду начала стрима"  # понятный статус для экрана: что сейчас с записью
         self.started_at: float | None = None  # когда началась текущая запись
         self.state = "запуск"
         self._listeners: list[SegmentCallback] = []
