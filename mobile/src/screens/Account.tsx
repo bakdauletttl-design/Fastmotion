@@ -4,7 +4,7 @@ import * as ImagePicker from "expo-image-picker";
 import { getSettings, saveSettings, Settings } from "../settings";
 import { api, Me, setToken, Speed } from "../api";
 import { Button, c, Chips, H1, Icon, IconName, P, s, Tag, THEMES, ThemeId } from "../ui";
-import { getLang, L, locale } from "../i18n";
+import { L, locale } from "../i18n";
 import { API_URL } from "../config";
 import { hoursLeft } from "./Plans";
 import Trust from "./Trust";
@@ -557,7 +557,7 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
         })()}
         <View style={s.row}>
           <P dim style={{ fontSize: 12 }}>{me.plan ? `${me.plan.height >= 1440 ? "2K" : `${me.plan.height}p`}${me.plan.watermark ? ` · ${L("водяной знак", "watermark")}` : ""} · ${L("до", "until")} ${until}` : ""}</P>
-          <P style={{ color: c.accent, fontWeight: "800", fontSize: 13 }}>{L("Улучшить", "Upgrade", "Жақсарту")} ›</P>
+          <P style={{ color: c.accent, fontWeight: "800", fontSize: 13 }}>{L("Все тарифы", "All plans", "Барлық тарифтер")} ›</P>
         </View>
       </Pressable>
 
@@ -586,9 +586,11 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
 
       <View style={{ gap: 4 }}>
         <Button title={L("Выйти", "Log out", "Шығу")} kind="outline" onPress={logout} />
-        <Button title={L("Удалить аккаунт", "Delete account", "Аккаунтты жою")} kind="text" onPress={deleteAccount} />
+        <Pressable onPress={deleteAccount} hitSlop={8} style={{ alignSelf: "center", marginTop: 14, padding: 4 }}>
+          <P style={{ color: c.danger, fontSize: 13, fontWeight: "600" }}>{L("Удалить аккаунт", "Delete account", "Аккаунтты жою")}</P>
+        </Pressable>
       </View>
-      <P dim style={{ fontSize: 12, textAlign: "center" }}>HypeCut · {getLang().toUpperCase()} · {L("только нарезает моменты, публикуя клипы соблюдай права стримеров", "only cuts moments, respect streamers' rights when publishing")}</P>
+      <P dim style={{ fontSize: 12, textAlign: "center" }}>{L("HypeCut нарезает моменты. Публикуй клипы, соблюдая права стримеров.", "HypeCut cuts the moments. Publish clips respecting streamers' rights.", "HypeCut сәттерді қияды. Клиптерді стримерлердің құқығын сақтап жарияла.")}</P>
 
       <Modal visible={!!sub} animationType="slide" onRequestClose={close}>{sub}</Modal>
       <Modal visible={open === "legal" || open === "streamers"} animationType="slide" onRequestClose={close}>

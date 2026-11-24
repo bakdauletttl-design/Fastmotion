@@ -262,6 +262,7 @@ class ChannelWorker:
                 await self.dispatcher.announce_live(self.channel)
             except Exception:
                 log.exception("Не удалось сообщить об эфире %s", self.channel)
+        self._charge(seg.duration)
         t0 = time.time()
         level = await mean_volume(seg.path)
         if self.speed:
@@ -271,6 +272,20 @@ class ChannelWorker:
         trig = self.audio.add_level(level, at=seg.end - seg.duration / 2)
         if trig:
             self.fire(trig)
+
+    def _charge(self, seconds: float, every: float = 60.0) -> None:
+        """Часы обработки: эфир, который HypeCut смотрит, списывается раз в минуту у каждого подписчика канала."""
+        self._unbilled = getattr(self, "_unbilled", 0.0) + seconds
+        if self._unbilled < every:
+            return
+        hours, self._unbilled = self._unbilled / 3600, 0.0
+        for user in self.db.followers(self.channel):
+            plan = self.db.plan_of(user)
+            if plan is not None and plan.hours is not None:
+                try:
+                    self.db.spend_hours(user["id"], plan, hours)
+                except Exception:
+                    log.exception("Не удалось списать часы")
 
     def fire(self, trig: Trigger) -> bool:
         if not self.recorder.live or trig.at - self._last < self.cfg.cooldown:
