@@ -9,6 +9,7 @@ import uvicorn
 
 from .api import create_app
 from .bot import Bot
+from . import measure
 from .config import Config
 from .db import DB
 from .telegram_api import TelegramAPI
@@ -42,6 +43,8 @@ async def main() -> None:
     if not os.environ.get("JWT_SECRET"):
         log.warning("JWT_SECRET не задан: после перезапуска всем придётся войти заново")
     cfg.clips_dir.mkdir(parents=True, exist_ok=True)
+    if measure.enabled():  # отчёты замеров в data/reports, страница http://localhost:8080/measure
+        measure.setup(cfg.data_dir)
     db = DB(cfg.db_path)
     api = TelegramAPI(cfg.bot_token) if cfg.bot_token else None
     dispatcher = Dispatcher(cfg, db, api, Push(db))
@@ -70,6 +73,8 @@ async def main() -> None:
     for t in pending:
         t.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
+    if measure.METER:
+        measure.METER.finish_all()
 
 
 if __name__ == "__main__":

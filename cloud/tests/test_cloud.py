@@ -303,7 +303,7 @@ def test_enhance_titles_subtitles_and_vertical(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     assert e.simple_title("", ["a: KEKW", "b: kekw", "c: ну"], "чат x5") == "Чат: «KEKW» ×2"
     assert e.simple_title("я не верю что это сработало вообще", [], "звук").startswith("«я не верю")
-    assert e.make_title("x", "", [], "звук +9 dB") == "звук +9 dB"
+    assert e.make_title("x", "", [], "звук +9 dB") == "Громкий момент"
 
     words = [e.Word(0.1, 0.4, "раз"), e.Word(0.4, 0.8, "два"), e.Word(0.8, 1.0, "три"),
              e.Word(1.0, 1.3, "четыре"), e.Word(3.0, 3.4, "{пауза}")]

@@ -1,3 +1,4 @@
+import { APP_VERSION } from "../version";
 import React, { useEffect, useState } from "react";
 import { Alert, Animated, Image, Linking, Modal, Platform, Pressable, ScrollView, Share, Switch, TextInput, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
@@ -637,6 +638,7 @@ export default function Account({ me, onLogout, onTelegram, onPlans, onLook }:
         </Pressable>
       </View>
       <P dim style={{ fontSize: 12, textAlign: "center" }}>{L("HypeCut нарезает моменты. Публикуй клипы, соблюдая права стримеров.", "HypeCut cuts the moments. Publish clips respecting streamers' rights.", "HypeCut сәттерді қияды. Клиптерді стримерлердің құқығын сақтап жарияла.")}</P>
+      <P dim style={{ fontSize: 12, textAlign: "center" }}>{L("Версия", "Version", "Нұсқа")} {APP_VERSION}</P>
 
       <Modal visible={!!sub} animationType="slide" onRequestClose={close}>{sub}</Modal>
       <Modal visible={open === "legal" || open === "streamers"} animationType="slide" onRequestClose={close}>

@@ -16,7 +16,7 @@ from hypecut.chat import chat_messages
 from hypecut.clipper import build_clip, make_thumbnail, mean_volume
 from hypecut.detector import AudioPeakDetector, ChatSpikeDetector, Trigger
 
-from . import enhance, variants
+from . import enhance, measure, variants
 from .config import Config
 from .db import DB, is_en
 from .plans import can_receive
@@ -222,6 +222,20 @@ class ChannelWorker:
     def stream_id(self) -> str:
         return f"{self.channel}_{int(self.recorder.started_at or 0)}"
 
+    def _measure_live(self) -> str:
+        """Отчёт замеров на каждый эфир: начинается с первого куска записи, заканчивается вместе с эфиром."""
+        sid = self.stream_id
+        if getattr(self, "_msid", None) != sid:
+            self.measure_end()
+            self._msid = sid
+            measure.start(sid, "live", self.channel, self.source.name.lstrip("@"))
+        return sid
+
+    def measure_end(self) -> None:
+        if getattr(self, "_msid", None):
+            measure.finish(self._msid)
+            self._msid = None
+
     def start(self) -> None:
         self.recorder.on_segment(self._on_segment)
         self._tasks = [asyncio.create_task(self.recorder.run())]
@@ -236,6 +250,7 @@ class ChannelWorker:
         for t in [*self._tasks, *self._pending]:
             t.cancel()
         await asyncio.gather(*self._tasks, *self._pending, return_exceptions=True)
+        self.measure_end()
         log.info("Перестал следить за %s", self.channel)
 
     async def _chat_loop(self) -> None:
@@ -294,8 +309,11 @@ class ChannelWorker:
             except Exception:
                 log.exception("Не удалось сообщить об эфире %s", self.channel)
         self._charge(seg.duration)
+        msid = self._measure_live()
+        measure.media(msid, seg.duration)
         t0 = time.time()
         level = await mean_volume(seg.path)
+        measure.work(msid, time.time() - t0)
         if self.speed:
             self.speed.segment(seg.duration, time.time() - t0)
         if level is None:
@@ -340,16 +358,27 @@ class ChannelWorker:
         segs = self.recorder.segments
         return segs[-1].end if self.recorder.live and segs else None
 
+    def buffer_start(self) -> float | None:
+        """Начало самого старого куска в буфере: раньше этого момента вырезать уже нельзя."""
+        segs = self.recorder.segments
+        return segs[0].start if self.recorder.live and segs else None
+
     async def cut_now(self, user_id: int, seconds: float, behind: float = 0.0) -> str | None:
         """Кнопка «Клип» в приложении: последние seconds секунд того, что человек сейчас видит в плеере.
         behind: на сколько секунд плеер отстаёт от самого свежего куска."""
+        behind = max(0.0, behind)
+        return await self.cut_range(user_id, behind + seconds, behind)
+
+    async def cut_range(self, user_id: int, start_ago: float, end_ago: float) -> str | None:
+        """Отрывок с start_ago до end_ago секунд назад от самого свежего куска.
+        end_ago меньше нуля — конец ещё впереди (запас «после нажатия»): make_clip дождётся этих секунд эфира.
+        Проверку границ делает API, здесь только перевод в unix time."""
         edge = self.live_edge()
-        if edge is None:
+        if edge is None or not start_ago > end_ago:
             return None
-        end = edge - max(0.0, behind)
-        start = end - seconds
-        # самый яркий момент обычно за пару секунд до нажатия: туда и наезд камеры
-        trig = Trigger(at=max(start, end - 3), reason="твой клип", score=0, kind="user")
+        start, end = edge - start_ago, edge - end_ago
+        # самый яркий момент обычно за пару секунд до нажатия (или до конца, если «после» нет): туда и наезд камеры
+        trig = Trigger(at=max(start, min(end, edge) - 3), reason="твой клип", score=0, kind="user")
         return await self.make_clip(trig, window=(start, end), only_user=user_id)
 
     async def make_clip(self, trig: Trigger, window: tuple[float, float] | None = None,
@@ -363,6 +392,9 @@ class ChannelWorker:
         if wait > 0:
             await asyncio.sleep(wait)
         t_ready = time.time()
+        msid = getattr(self, "_msid", None)
+        measure.CURRENT.set(msid)  # токены нейросети для заголовка попадут в отчёт этого эфира
+        t_work = time.time()
         segments = self.recorder.segments_between(start, end)
         if not segments:
             return None
@@ -372,13 +404,15 @@ class ChannelWorker:
         while self.db.clip(clip_id):
             clip_id, n = f"{base}_{n}", n + 1
         out = cfg.clips_dir / f"{clip_id}.mp4"
+        built: dict = {}
         try:
-            await build_clip(segments, start, end, out)
+            await build_clip(segments, start, end, out, info=built)
         except Exception:
             log.exception("Не удалось собрать клип %s", clip_id)
             return None
         thumb = await make_thumbnail(out, out.with_suffix(".jpg"))
         height = await asyncio.to_thread(enhance.video_height, out)
+        cam = await asyncio.to_thread(enhance.cam_info, out)  # где вебка и лицо стримера: редактор сразу держит лицо в кадре
         t_cut = time.time()
         around = [(n, m) for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 20]
         chat = [f"{n}: {m}" for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 4][-8:]
@@ -390,7 +424,8 @@ class ChannelWorker:
         title = await asyncio.to_thread(enhance.make_title, self.source.name.lstrip("@"), transcript,
                                         chat, trig.reason)
         t_title = time.time()
-        real_start = max(start, segments[0].start)
+        # настоящее начало: клип начинается с ключевого кадра, это может быть на 1–2 с раньше start
+        real_start = built.get("start", max(start, segments[0].start))
         duration = round(end - real_start, 1)
         # обычная версия короче длинной: столько отрезать в начале и в конце
         long = need.long and not window
@@ -406,8 +441,12 @@ class ChannelWorker:
                          # очередь на экране «Эфир»: свои клипы сразу приняты, найденные ждут решения
                          status="approved" if only_user is not None else "pending",
                          score=moment_score(trig, chat_clips), viewer_clips=chat_clips or None,
-                         stream_at=round(real_start - (self.recorder.started_at or real_start), 1))
+                         stream_at=round(real_start - (self.recorder.started_at or real_start), 1),
+                         cam=json.dumps(cam) if cam else None)
         count = await self.dispatcher.deliver(clip_id, only=only_user)
+        measure.work(msid, time.time() - t_work)
+        measure.moment(msid, clip_id, kind=trig.kind, score=round(float(trig.score or 0), 1), reason=trig.reason,
+                       title=title, at=real_start - (self.recorder.started_at or real_start))
         done = time.time()
         if self.speed:
             self.speed.clip({"time": datetime.now().isoformat(timespec="seconds"), "channel": self.channel, "clip": clip_id,
@@ -484,6 +523,12 @@ class Manager:
                 w.start()
                 self.workers[ch] = w
 
+    def measure_tick(self) -> None:
+        """Эфир кончился: отчёт замеров этого эфира готов."""
+        for w in self.workers.values():
+            if getattr(w, "_msid", None) and not w.recorder.live:
+                w.measure_end()
+
     def cleanup(self) -> int:
         """Удаляет файлы старых клипов: в Telegram они уже есть, место на сервере не бесконечное."""
         removed = 0
@@ -499,6 +544,9 @@ class Manager:
         for f in [*(self.cfg.clips_dir / "highlights").glob("hl_*.mp4"), *(self.cfg.clips_dir / "uploads").glob("u*")]:
             if f.stat().st_mtime < old:
                 f.unlink(missing_ok=True)
+        for f in self.cfg.clips_dir.glob(".tmp_*"):  # недоделанные версии клипов (сервер выключили посреди сборки)
+            if f.stat().st_mtime < time.time() - 3600:
+                f.unlink(missing_ok=True)
         return removed
 
     async def run(self) -> None:
@@ -507,6 +555,7 @@ class Manager:
             while True:
                 try:
                     await self.reconcile()
+                    self.measure_tick()
                     if time.time() - last_cleanup > 3600:
                         self.cleanup()
                         last_cleanup = time.time()

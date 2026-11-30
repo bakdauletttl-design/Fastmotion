@@ -127,6 +127,7 @@ export type Clip = {
   score?: number; // насколько ярко, 0..100
   viewer_clips?: number; // сколько зрителей написали !clip
   cam?: { x: number; y: number; w: number; h: number } | null; // где на стриме вебка (сервер находит лицо), доли кадра
+  face_x?: number | null; // где лицо стримера по ширине кадра (0..1), если вебки нет — вертикаль сдвигается на лицо
   // что нашёл AI-движок (у клипов со стримов может быть пусто)
   source_id?: string | null; // из какого длинного видео клип
   source_kind?: SourceKind | null;

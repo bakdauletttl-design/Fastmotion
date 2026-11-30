@@ -81,7 +81,7 @@ function Player({ clip, onClose, onEdit }: { clip: Clip; onClose: () => void; on
         <Pressable hitSlop={10} onPress={onClose}><Icon name="close" size={26} /></Pressable>
       </View>
       {/* рамка ровно по форме видео: 16:9 показывается целиком, ничего не обрезается */}
-      <View style={{ width: vertical ? Math.min(win.height * 0.58, 560) * 9 / 16 : "100%", maxWidth: 720, alignSelf: "center",
+      <View style={{ width: vertical ? Math.min(win.height * 0.5, 520) * 9 / 16 : Math.min(720, win.width - 32, Math.round(win.height * 0.45 * 16 / 9)), maxWidth: 720, alignSelf: "center",
                      aspectRatio: vertical ? 9 / 16 : 16 / 9, borderRadius: 12, overflow: "hidden", backgroundColor: "#000" }}>
         <VideoView player={player} style={{ flex: 1 }} contentFit="contain" nativeControls playsInline />
         {clip.messages.length > 0 && (

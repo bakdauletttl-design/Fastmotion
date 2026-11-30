@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, enhance, variants
+from . import auth, enhance, measure, measure_web, variants
 from .config import Config
 from .db import DB, normalize_channel
 from .pipeline import meetings
@@ -385,7 +385,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
             raise HTTPException(404)
         import shutil
         import subprocess
-        out = ["HypeCut: диагностика", time.strftime("%Y-%m-%d %H:%M:%S"), ""]
+        out = ["HypeCut: диагностика (сервер 0.8 · 30.11)", time.strftime("%Y-%m-%d %H:%M:%S"), ""]
         for tool in ("ffmpeg", "streamlink", "yt-dlp"):
             import sys
             path = shutil.which(tool) or shutil.which(tool, path=str(Path(sys.executable).parent))
@@ -397,6 +397,11 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
                 except Exception as e:  # noqa: BLE001
                     ver = f"не запускается: {e}"
             out.append(f"{tool}: {ver or 'НЕ НАЙДЕН'}")
+        try:
+            import cv2
+            out.append(f"поиск лица (opencv): {cv2.__version__}")
+        except Exception:  # noqa: BLE001
+            out.append("поиск лица (opencv): НЕ УСТАНОВЛЕН, вебка не найдётся")
         out.append(f"MAX_STREAMS: {cfg.max_streams}")
         out.append("")
         out.append("Каналы, которые нужно писать (есть тариф и часы, не на паузе):")
@@ -482,6 +487,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     def rate(clip_id: str, body: RateIn, user=Depends(current_user)):
         if not db.rate(clip_id, user["id"], body.value):
             raise HTTPException(404, "Клип не найден")
+        measure.mark(clip_id, None if body.value == 0 else body.value > 0)  # Хайп / Не хайп = хороший / плохой
         return {"ok": True}
 
     @app.post("/push/token")
@@ -562,9 +568,22 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         extra = {k: c[k] for k in ("status", "score", "speaker", "quote", "emotion", "stream_at", "scenario", "source_id", "viewer_clips") if k in keys}
         extra["signals"] = json.loads(c["signals"]) if "signals" in keys and c["signals"] else []
         extra["source_kind"] = skind
+        info = None
+        if "cam" in keys and c["cam"]:
+            try:
+                info = json.loads(c["cam"])
+            except ValueError:
+                info = None
+        if isinstance(info, dict):
+            extra["cam"] = info.get("cam")
+            extra["face_x"] = info.get("face_x")
+            extra["face_y"] = info.get("face_y")
+        title = c["title"]
+        if title and re.fullmatch(r"\s*звук \+[\d.]+ dB\s*", title):
+            title = "Громкий момент"
         return {**extra, "id": c["id"], "channel": name, "platform": platform,
-                "platform_title": ptitle, "channel_key": c["channel"], "reason": c["reason"], "kind": c["kind"],
-                "title": c["title"], "rating": rated.get(c["id"], 0), "fav": c["id"] in favs,
+                "platform_title": ptitle, "channel_key": c["channel"], "reason": enhance.human_reason(c["reason"]), "kind": c["kind"],
+                "title": title, "rating": rated.get(c["id"], 0), "fav": c["id"] in favs,
                 "words": json.loads(c["words"] or "[]"),
                 "created": c["created"], "duration": variants.duration_for(c, plan.long_clips),
                 "source_duration": c["duration"],
@@ -933,6 +952,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         if body.status not in ("approved", "rejected", "pending") or \
                 not db.review(user["id"], clip_id, body.status, body.reason):
             raise HTTPException(404, "Клип не найден")
+        measure.mark(clip_id, {"approved": True, "rejected": False}.get(body.status))  # Принять / Отклонить
         return {"ok": True}
 
     @app.get("/stats/acceptance")
@@ -1182,10 +1202,20 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     # Веб-версия приложения для теста на своём ПК: папка со сборкой `npx expo export -p web` (EXPO_PUBLIC_DEMO=0).
     # Открывается по адресу http://<адрес ПК>:8080 — с компьютера или с телефона в той же Wi-Fi сети.
     # Подключается последней, поэтому все адреса API выше работают как раньше.
+    measure_web.mount(app, cfg)  # страница замеров /measure
     webapp = os.environ.get("HYPECUT_WEBAPP")
     if webapp and (Path(webapp) / "index.html").exists():
         from fastapi.staticfiles import StaticFiles
-        app.mount("/", StaticFiles(directory=webapp, html=True), name="webapp")
+
+        class WebApp(StaticFiles):
+            """Страница приложения не кешируется: после обновления архива браузер сразу берёт новую версию."""
+            async def get_response(self, path, scope):
+                r = await super().get_response(path, scope)
+                if not path.startswith("_expo/") and not path.startswith("assets/"):
+                    r.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+                return r
+
+        app.mount("/", WebApp(directory=webapp, html=True), name="webapp")
 
     return app
 

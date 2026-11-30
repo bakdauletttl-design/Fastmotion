@@ -54,11 +54,21 @@ export function newProject(clips: { clip: Clip; start?: number; end?: number }[]
       const full = clip.source_duration ?? clip.duration;
       return { id: uid(), clip, start: start ?? 0, end: end ?? Math.min(full, maxLen) };
     }),
-    aspect: vertical ? "9:16" : "16:9", quality: 720, title: first.title ?? "", subtitles: true,
+    // монтаж начинается чистым: без заголовка и без субтитров, их включают сами
+    aspect: vertical ? "9:16" : "16:9", quality: 720, title: "", subtitles: false,
     style: { font: "classic" }, texts: [], layers: [], audios: [], fonts: [],
-    clipVolume: 1, zoom: 1, panX: 0, panY: 0, exports: [], ...DEFAULTS(),
+    // вебки нет, но лицо найдено: вертикальный кадр сразу сдвинут на лицо
+    clipVolume: 1, zoom: 1, panX: vertical && !first.cam ? facePan(first.face_x) : 0, panY: 0, exports: [], ...DEFAULTS(),
+    layout: vertical && first.cam ? "gaming" : "full", // есть вебка: сразу «камера сверху, игра снизу»
     regions: { ...REGIONS(), ...(first.cam ? { cam: first.cam } : null) }, // вебку сервер уже нашёл — окно сразу на лице
   };
+}
+
+/** Сдвиг вертикального кадра 9:16 внутри 16:9, чтобы лицо (доля ширины face_x) было по центру. */
+function facePan(fx?: number | null): number {
+  if (fx == null) return 0;
+  const r = (16 / 9) / (9 / 16), lim = (r - 1) / 2;
+  return Math.max(-1, Math.min(1, Math.max(-lim, Math.min(lim, r * (0.5 - fx)))));
 }
 
 export const REGIONS = () => ({ cam: { x: 0, y: 0, w: 0.3, h: 0.36 }, game: { x: 0.12, y: 0, w: 0.76, h: 1 }, chat: { x: 0.72, y: 0.15, w: 0.28, h: 0.7 } });

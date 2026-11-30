@@ -1,7 +1,7 @@
 // Эфир прямо в приложении: смотришь стрим и жмёшь «Клип», когда случилось что-то яркое
 import { useVideoPlayer, VideoView } from "expo-video";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Linking, Modal, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Linking, Modal, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { api, Channel, Clip, LiveInfo, Me } from "../api";
 import { L } from "../i18n";
 import { Button, c, Chips, Frame, Icon, P, s } from "../ui";
@@ -19,9 +19,9 @@ function Stream({ url }: { url: string }) {
 }
 
 /** Плеер самого Twitch: в браузере на ПК наш поток (HLS) Chrome не играет, а этот играет всегда, если стример в эфире. */
-function TwitchEmbed({ name }: { name: string }) {
+export function TwitchEmbed({ name, muted }: { name: string; muted?: boolean }) {
   const host = typeof window !== "undefined" ? window.location.hostname : "localhost";
-  const src = `https://player.twitch.tv/?channel=${encodeURIComponent(name)}&parent=${encodeURIComponent(host)}&muted=false&autoplay=true`;
+  const src = `https://player.twitch.tv/?channel=${encodeURIComponent(name)}&parent=${encodeURIComponent(host)}&muted=${muted ? "true" : "false"}&autoplay=true`;
   return React.createElement("iframe", { src, allowFullScreen: true, allow: "autoplay; fullscreen",
                                          style: { border: 0, width: "100%", height: "100%" } });
 }
@@ -49,6 +49,9 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
   const [playing, setPlaying] = useState(true); // «Стоп» у плеера: выключить видео, не закрывая экран
   const web = Platform.OS === "web";
   const embed = web && channel.platform === "twitch";
+  const win = useWindowDimensions();
+  // эфир не больше трети экрана по высоте: на ноутбуке видны и видео, и кнопки
+  const vw = Math.min(win.width - 40, Math.round(Math.max(150, win.height * 0.35) * 16 / 9));
   const name = channel.display ?? channel.name.replace(/^@/, "");
 
   useEffect(() => {
@@ -80,14 +83,10 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
           <P style={{ fontWeight: "600", fontSize: 20 }} numberOfLines={1}>{name}</P>
           <P style={{ color: channel.live ? c.danger : c.dim, fontSize: 12 }}>{channel.live ? "● LIVE · " : ""}{channel.platform_title}</P>
         </View>
-        <Pressable hitSlop={8} onPress={() => setPlaying((v) => !v)} style={{ flexDirection: "row", alignItems: "center", gap: 6, marginRight: 14 }}>
-          <Icon name={playing ? "stop" : "play"} size={16} color={c.fg} />
-          <P style={{ fontSize: 14 }}>{playing ? L("Выключить видео", "Video off", "Видеоны өшіру") : L("Включить видео", "Video on", "Видеоны қосу")}</P>
-        </Pressable>
         <Button title={L("Закрыть", "Close")} kind="text" onPress={onClose} />
       </View>
 
-      <View style={{ aspectRatio: 16 / 9, borderRadius: 12, overflow: "hidden", backgroundColor: "#000", justifyContent: "center" }}>
+      <View style={{ width: vw, alignSelf: "center", aspectRatio: 16 / 9, borderRadius: 12, overflow: "hidden", backgroundColor: "#000", justifyContent: "center" }}>
         {!info ? <ActivityIndicator color={c.dim} />
           : !playing ? (
             <Pressable onPress={() => setPlaying(true)} style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
@@ -137,10 +136,10 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
       )}
 
       <View style={{ gap: 10, marginTop: 16 }}>
-        <P dim style={{ fontSize: 13 }}>{L("Сколько секунд до нажатия взять в клип", "How many seconds before the tap to keep")}</P>
+        <P dim style={{ fontSize: 13 }}>{L("Длина клипа", "Clip length", "Клип ұзындығы")}</P>
         <Chips items={lengths.map((x) => ({ id: String(x), title: `${x} ${L("сек", "s")}` }))} value={seconds} onChange={setSeconds} />
         <P dim style={{ fontSize: 12 }}>
-          {L("Жми ✂️ КЛИП, когда случилось что-то яркое. Автоклипы при этом тоже продолжают приходить.",
+          {L("Случилось что-то яркое? Жми КЛИП: HypeCut вырежет последние секунды эфира.",
              "Tap ✂️ CLIP when something great happens. Auto clips keep coming too.")}
         </P>
       </View>

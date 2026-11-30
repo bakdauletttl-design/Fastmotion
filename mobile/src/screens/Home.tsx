@@ -1,28 +1,18 @@
-// Главный экран «Эфир». Минимум на экране: новичок видит путь до первого клипа, остальные — один лучший момент
-// и кнопки «Принять / Отклонить». Всё подробное (каждый канал, вся очередь) — в «Все каналы» (EfirAll).
-import { Image } from "expo-image";
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Animated, Easing, Linking, Modal, Pressable, RefreshControl, ScrollView, TextInput, View } from "react-native";
+// Главный экран «Эфир». Новичок видит путь до первого клипа (FirstRun), остальные — список своих каналов (EfirList):
+// канал раскрывается, внутри эфир, Стоп, «Клип» и клипы с «Принять / Отклонить».
+import { APP_VERSION } from "../version";
+import React, { useCallback, useEffect, useState } from "react";
+import { Modal, Pressable, RefreshControl, ScrollView, TextInput, View } from "react-native";
 import { Acceptance, api, Channel, Clip, Me, PlatformId, RejectReason, Source } from "../api";
 import { L } from "../i18n";
-import { c, Frame, H1, Icon, isCalm, P, platformColor, platforms } from "../ui";
+import { c, Frame, Icon, P, platforms } from "../ui";
 import Channels from "./Channels";
-import { streamClock } from "./Clips";
 import CreateClips from "./CreateClips";
 import EfirAll from "./EfirAll";
-import { ChannelBar, CutButton, Decide, hoursOf, hrs, HoursNote, recState } from "./EfirParts";
+import EfirList from "./EfirList";
+import { hoursOf, hrs, HoursNote } from "./EfirParts";
 import Live from "./Live";
 import Editor from "./Editor";
-import Scrub, { justScrubbed } from "./Scrub";
-
-const uptime = (since: number) => {
-  const t = Math.max(0, Date.now() / 1000 - since);
-  return `${Math.floor(t / 3600)}:${String(Math.floor((t % 3600) / 60)).padStart(2, "0")}`;
-};
-const plural = (n: number, one: string, few: string, many: string) => {
-  const a = n % 10, b = n % 100;
-  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
-};
 
 /** Полоски шагов первого запуска: 1 подключить, 2 ждать момент, 3 первый клип. */
 function Steps({ at }: { at: number }) {
@@ -41,15 +31,6 @@ function Line({ title, value, onPress }: { title: string; value?: string; onPres
       {value ? <P dim style={{ fontSize: 14 }}>{value}</P> : null}
       {onPress ? <Icon name="chevron-forward" size={16} color={c.dim} /> : null}
     </Pressable>
-  );
-}
-
-function Avatar({ ch, size }: { ch: Channel; size: number }) {
-  if (ch.avatar) return <Image source={{ uri: ch.avatar }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
-  return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: isCalm() ? c.raised : platformColor(ch.platform), alignItems: "center", justifyContent: "center" }}>
-      <P style={{ color: isCalm() ? c.fg : "#fff", fontWeight: "600", fontSize: size * 0.4 }}>{(ch.display ?? ch.name).replace("@", "")[0].toUpperCase()}</P>
-    </View>
   );
 }
 
@@ -123,77 +104,6 @@ function FirstRun({ onChange, onUpload, onUpgrade }: { onChange: () => void; onU
   );
 }
 
-/** Мягкая пульсация вокруг аватарки, пока ждём первый момент. */
-function Pulse({ children }: { children: React.ReactNode }) {
-  const a = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const loop = Animated.loop(Animated.timing(a, { toValue: 1, duration: 2400, easing: Easing.out(Easing.quad), useNativeDriver: false }));
-    loop.start();
-    return () => loop.stop();
-  }, [a]);
-  return (
-    <View style={{ width: 180, height: 180, alignItems: "center", justifyContent: "center", alignSelf: "center" }}>
-      <Animated.View style={{ position: "absolute", width: 180, height: 180, borderRadius: 90, borderWidth: 1, borderColor: c.dim,
-                              opacity: a.interpolate({ inputRange: [0, 1], outputRange: [0.5, 0] }),
-                              transform: [{ scale: a.interpolate({ inputRange: [0, 1], outputRange: [0.45, 1] }) }] }} />
-      {children}
-    </View>
-  );
-}
-
-/** Шаг 2. Канал есть, клипов ещё нет: показываем, что HypeCut работает, и что можно сделать самому. */
-function Watching({ me, onAll, onClip, onWatch, onChange }: { me: Me; onAll: () => void; onClip: () => void; onWatch: (ch: Channel) => void; onChange: () => void }) {
-  const ch = me.channels.find((x) => x.recording) ?? me.channels.find((x) => x.live) ?? me.channels[0];
-  const state = ch.paused ? L("остановлена", "stopped", "тоқтатылды") : ch.recording ? L("идёт", "on", "жүріп жатыр")
-    : ch.live ? L("не идёт", "not running", "жүріп жатқан жоқ") : L("ждём эфир", "waiting for stream");
-  const rows = [
-    [L("Запись эфира", "Recording", "Эфир жазбасы"), state],
-    [L("Чат", "Chat", "Чат"), ch.platform === "twitch" ? (ch.recording ? L("слушаю", "listening") : "—") : L("только звук", "audio only")],
-    [L("Звук", "Audio", "Дыбыс"), ch.recording ? L("слушаю", "listening") : "—"],
-    [L("!clip от зрителей", "Viewers' !clip", "Көрермен !clip"), ch.platform === "twitch" && ch.recording ? L("жду", "waiting") : "—"],
-  ];
-  async function telegram() {
-    try { const r = await api.telegramLink(); Linking.openURL(r.url); } catch {}
-  }
-  return (
-    <View style={{ gap: 20 }}>
-      <Steps at={1} />
-      <View style={{ gap: 10, marginTop: 18, alignItems: "center" }}>
-        <P style={{ fontSize: 28, fontWeight: "600" }}>{ch.live ? L("Слежу за эфиром", "Watching the stream", "Эфирді бақылап отырмын") : L("Жду эфир", "Waiting for the stream", "Эфирді күтіп отырмын")}</P>
-        <P dim style={{ fontSize: 14, lineHeight: 21, textAlign: "center" }}>
-          {ch.live
-            ? L("Первый клип обычно приходит за 5–15 минут. Можно закрыть приложение, мы пришлём уведомление.",
-                "The first clip usually comes in 5–15 minutes. You can close the app, we'll notify you.")
-            : L("Как только стример включит эфир, HypeCut сам начнёт искать моменты. Ничего нажимать не нужно.",
-                "As soon as the streamer goes live, HypeCut starts finding moments. Nothing to press.")}
-        </P>
-      </View>
-      <Pulse><Avatar ch={ch} size={72} /></Pulse>
-      <View style={{ alignItems: "center", gap: 4 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          {ch.live && <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: c.danger }} />}
-          <P style={{ fontWeight: "600" }}>{ch.display ?? ch.name.replace(/^@/, "")}</P>
-          {ch.live_since ? <P dim style={{ fontSize: 13 }}>{uptime(ch.live_since)}</P> : null}
-        </View>
-        {ch.game || ch.title ? <P dim numberOfLines={1} style={{ fontSize: 13 }}>{[ch.game, ch.title].filter(Boolean).join(" · ")}</P> : null}
-      </View>
-      <View>
-        {rows.map(([a, b]) => <Line key={a} title={a} value={b} />)}
-      </View>
-      <ChannelBar ch={ch} onChange={onChange} onWatch={() => onWatch(ch)} />
-      {ch.recording && <CutButton ch={ch} onDone={onClip} />}
-      {!me.telegram_linked && (
-        <Pressable onPress={telegram} style={{ alignItems: "center" }}>
-          <P dim style={{ fontSize: 13, textDecorationLine: "underline" }}>{L("Подключить Telegram, чтобы клипы приходили туда", "Connect Telegram to get clips there")}</P>
-        </Pressable>
-      )}
-      <Pressable onPress={onAll} style={{ alignItems: "center" }}>
-        <P dim style={{ fontSize: 13 }}>{L("Каналы", "Channels", "Арналар")} · {me.channels.length}/{me.plan?.channels ?? 0} ›</P>
-      </Pressable>
-    </View>
-  );
-}
-
 export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onChange: () => void; onUpgrade: () => void; onClips: () => void }) {
   const [clips, setClips] = useState<Clip[] | null>(null);
   const [acc, setAcc] = useState<Acceptance | null>(null);
@@ -224,84 +134,26 @@ export default function Home({ me, onChange, onUpgrade, onClips }: { me: Me; onC
   }
 
   const list = clips ?? [];
-  const live = me.channels.find((x) => x.recording) ?? me.channels.find((x) => x.live) ?? me.channels.find((x) => x.paused) ?? null;
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const found = list.filter((x) => x.kind !== "user" && x.created >= today.getTime() / 1000);
-  const pending = list.filter((x) => (x.status ?? "pending") === "pending").sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-  const best = pending[0];
   const approved = list.filter((x) => x.status === "approved" || x.kind === "user").length;
   const h = hoursOf(me);
 
-  let body: React.ReactNode;
-  if (!me.channels.length && !sources.length) {
-    body = <FirstRun onChange={onChange} onUpload={() => setCreate(true)} onUpgrade={onUpgrade} />;
-  } else if (clips !== null && !list.length && me.channels.length) {
-    body = <Watching me={me} onAll={() => setManage(true)} onClip={load} onWatch={setWatch} onChange={onChange} />;
-  } else {
-    body = (
+  // v0.4: «Эфир» = список всех моих каналов, каждый раскрывается (EfirList)
+  const body = !me.channels.length && !sources.length
+    ? <FirstRun onChange={onChange} onUpload={() => setCreate(true)} onUpgrade={onUpgrade} />
+    : (
       <View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          {live ? (
-            <>
-              {live.live && <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: live.recording ? c.danger : c.dim }} />}
-              <P style={{ fontWeight: "600", flex: 1 }} numberOfLines={1}>{live.display ?? live.name.replace(/^@/, "")}</P>
-              {live.live_since ? <P dim style={{ fontSize: 14 }}>{uptime(live.live_since)}</P> : null}
-            </>
-          ) : (
-            <P dim style={{ flex: 1 }}>{L("Сейчас никто не в эфире", "Nobody is live now", "Қазір ешкім эфирде емес")}</P>
-          )}
-          <Pressable hitSlop={8} onPress={() => setAll(true)} style={{ marginLeft: 12 }}>
-            <P dim style={{ fontSize: 14 }}>{L("Все каналы ›", "All channels ›", "Барлық арналар ›")}</P>
-          </Pressable>
-        </View>
-
-        {live && <View style={{ marginTop: 14 }}><ChannelBar ch={live} onChange={onChange} onWatch={live.live ? () => setWatch(live) : undefined} /></View>}
-
-        <View style={{ marginTop: 32, gap: 6 }}>
-          <H1 style={{ fontSize: 34, fontWeight: "600" }}>
-            {found.length} {L(plural(found.length, "момент", "момента", "моментов"), found.length === 1 ? "moment" : "moments", "сәт")}
-          </H1>
-          <P dim>{best ? L("лучший сейчас", "best right now", "қазіргі ең үздігі") : L("сегодня", "today", "бүгін")}</P>
-        </View>
-
-        {best ? (
-          <View style={{ marginTop: 22 }}>
-            <Pressable onPress={() => !justScrubbed() && setEditing(best)}
-                       style={{ borderRadius: 12, overflow: "hidden", width: "100%", maxWidth: 420, alignSelf: "center" }}>
-              <Scrub clip={best} />
-            </Pressable>
-            <P style={{ fontSize: 19, fontWeight: "600", marginTop: 18 }} numberOfLines={2}>{best.title ?? best.channel}</P>
-            <P dim style={{ marginTop: 6, fontSize: 14 }} numberOfLines={1}>
-              {[best.stream_at != null ? streamClock(best.stream_at) : null, best.reason,
-                best.score != null ? `${best.score} ${L(plural(best.score, "балл", "балла", "баллов"), "pts")}` : null].filter(Boolean).join(" · ")}
-            </P>
-            <View style={{ marginTop: 22 }}>
-              <Decide big key={best.id} onReview={(st, r) => review(best.id, st, r)} />
-            </View>
-          </View>
-        ) : (
-          <P dim style={{ marginTop: 22, fontSize: 14, lineHeight: 21 }}>
-            {live?.recording
-              ? L("Все моменты разобраны. Новые появятся здесь сами.", "All caught up. New moments will appear here.")
-              : live?.live || live?.paused ? recState(live).text
-              : L("Как только стример включит эфир, HypeCut сам начнёт искать моменты.", "As soon as a streamer goes live, HypeCut starts finding moments.")}
-          </P>
-        )}
-
-        {live?.recording ? <View style={{ marginTop: 18 }}><CutButton ch={live} onDone={load} /></View> : null}
-
-        <View style={{ marginTop: 30 }}>
-          {pending.length > 1 && <Line title={L(`Ещё ${pending.length - 1} ждут`, `${pending.length - 1} more waiting`)} onPress={() => setAll(true)} />}
-          <Line title={L("Мои клипы", "My clips", "Менің клиптерім")}
-                value={[String(approved), acc?.rate != null ? L(`принимаешь ${Math.round(acc.rate * 100)}%`, `${Math.round(acc.rate * 100)}% approved`) : null].filter(Boolean).join(" · ")}
-                onPress={onClips} />
-          {h && h.share < 0.8 && h.left > 0 && <Line title={L("Часы", "Hours", "Сағат")} value={`${hrs(h.used)} ${L("из", "of")} ${hrs(h.total)}`} onPress={onUpgrade} />}
-          <HoursNote me={me} onUpgrade={onUpgrade} />
-          <Line title={L("Клипы из записи или ссылки", "Clips from a recording or link")} onPress={() => setCreate(true)} />
-        </View>
+        <EfirList me={me} clips={list} onChange={() => { onChange(); load(); }} onOpenClip={setEditing} onReview={review} onWatch={setWatch}
+                  footer={
+                    <View style={{ marginTop: 24 }}>
+                      <Line title={L("Мои клипы", "My clips", "Менің клиптерім")} value={String(approved)} onPress={onClips} />
+                      {h && h.share < 0.8 && h.left > 0 && <Line title={L("Часы", "Hours", "Сағат")} value={`${hrs(h.used)} ${L("из", "of")} ${hrs(h.total)}`} onPress={onUpgrade} />}
+                      <HoursNote me={me} onUpgrade={onUpgrade} />
+                      <Line title={L("Клипы из записи или ссылки", "Clips from a recording or link")} onPress={() => setCreate(true)} />
+                    </View>
+                  } />
+        <P dim style={{ fontSize: 11, textAlign: "center", marginTop: 24, opacity: 0.6 }}>HypeCut {APP_VERSION}</P>
       </View>
     );
-  }
 
   return (
     <View style={{ flex: 1 }}>

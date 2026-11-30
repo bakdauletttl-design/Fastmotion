@@ -15,6 +15,8 @@ from pathlib import Path
 
 from hypecut.paths import FFMPEG
 
+from . import measure
+
 log = logging.getLogger(__name__)
 
 ACCENT_ASS = "&H009DE52E"  # #2EE59D в формате ASS (BGR)
@@ -192,6 +194,39 @@ def find_layout(video: Path, samples: int = 8) -> Layout:
     if layout.kind == "split" and layout.box and grays:
         layout.box = snap_to_webcam(cv2, grays, layout.box, layout.face, sw, sh)
     return layout
+
+
+def cam_info(video: Path) -> dict | None:
+    """Где на кадре стример: окно вебки (доли кадра 0..1) и центр лица. Для редактора: шаблон «вебка сверху» и кадр 9:16 по лицу."""
+    try:
+        lay = find_layout(video)
+    except Exception:  # noqa: BLE001
+        log.exception("Не получилось найти лицо в %s", video)
+        return None
+    if not lay.src_w or not lay.src_h:
+        return None
+    out: dict = {"kind": lay.kind}
+    if lay.kind == "split" and lay.box:
+        x, y, w, h = lay.box
+        out["cam"] = {"x": round(x / lay.src_w, 4), "y": round(y / lay.src_h, 4), "w": round(w / lay.src_w, 4), "h": round(h / lay.src_h, 4)}
+    if lay.face:
+        fx, fy, fw, fh = lay.face
+        out["face_x"], out["face_y"] = round((fx + fw / 2) / lay.src_w, 4), round((fy + fh / 2) / lay.src_h, 4)
+    elif lay.cx is not None:
+        out["face_x"] = round(lay.cx / lay.src_w, 4)
+    return out if len(out) > 1 else None
+
+
+HUMAN_REASON = (("dB", "громкий звук"), ("!clip", "зрители просили клип"), ("Чат", "всплеск в чате"))
+
+
+def human_reason(reason: str | None) -> str | None:
+    """«звук +12.0 dB» новичку непонятно: показываем простыми словами."""
+    if not reason:
+        return reason
+    if re.search(r"\bdB\b", reason):
+        return "Громкий звук"
+    return reason
 
 
 def snap_to_webcam(cv2, grays, box, face, sw: int, sh: int):
@@ -520,7 +555,7 @@ def simple_title(transcript: str, chat: list[str], reason: str) -> str:
     if len(meaningful) >= 3:
         phrase = " ".join(words[:8])
         return f"«{phrase[:60]}»"
-    return reason or "Яркий момент"
+    return "Громкий момент" if reason and "dB" in reason else "Яркий момент"
 
 
 def ai_title(channel: str, transcript: str, chat: list[str], reason: str) -> str | None:
@@ -549,6 +584,7 @@ def ai_title(channel: str, transcript: str, chat: list[str], reason: str) -> str
             fallbacks="default",
             messages=[{"role": "user", "content": prompt}],
         )
+        measure.ai(resp)
     except anthropic.APIStatusError as e:
         log.warning("ИИ-заголовок: ошибка API %s", e.status_code)
         return None

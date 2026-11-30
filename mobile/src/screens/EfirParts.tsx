@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Animated, Pressable, View } from "react-native";
 import { api, Channel, Clip, Me, RejectReason } from "../api";
 import { L } from "../i18n";
-import { c, Icon, P } from "../ui";
+import { c, Icon, IconName, P } from "../ui";
 
 export const REASONS = (): { id: RejectReason; title: string; icon: React.ComponentProps<typeof Icon>["name"] }[] => [
   { id: "boring", title: L("Скучно", "Boring", "Қызық емес"), icon: "bed-outline" },
@@ -140,8 +140,8 @@ export function recState(ch: Channel): { text: string; ok: boolean } {
   return { text: L("Стример не в эфире, жду начала", "Streamer is offline, waiting", "Стример эфирде емес, күтемін"), ok: false };
 }
 
-/** Строка канала: статус записи + «Смотреть» + «Стоп / Продолжить». Стоп выключает запись канала, часы не тратятся. */
-export function ChannelBar({ ch, onWatch, onChange }: { ch: Channel; onWatch?: () => void; onChange: () => void }) {
+/** Строка канала: имя, статус записи и текстовые кнопки «Смотреть эфир · Стоп · Все каналы ›». Стоп выключает запись, часы не тратятся. */
+export function ChannelBar({ ch, onWatch, onChange, onAll, noName }: { ch: Channel; onWatch?: () => void; onChange: () => void; onAll?: () => void; noName?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const st = recState(ch);
@@ -151,25 +151,28 @@ export function ChannelBar({ ch, onWatch, onChange }: { ch: Channel; onWatch?: (
     catch (e: any) { setErr(String(e?.message ?? e)); }
     setBusy(false);
   }
+  const link = (title: string, onPress: () => void, icon?: IconName, color?: string) => (
+    <Pressable hitSlop={8} onPress={onPress} disabled={busy}
+               style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 5, opacity: pressed || busy ? 0.5 : 1 })}>
+      {icon && <Icon name={icon} size={13} color={color ?? c.fg} />}
+      <P style={{ fontSize: 14 }}>{title}</P>
+    </Pressable>
+  );
   return (
-    <View style={{ gap: 8 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: st.ok ? c.danger : c.dim }} />
-        <P dim style={{ fontSize: 13, flex: 1 }}>{st.text}</P>
-      </View>
-      <View style={{ flexDirection: "row", gap: 10 }}>
-        {onWatch && (
-          <Pressable onPress={onWatch} style={({ pressed }) => ({ flex: 1, height: 40, borderRadius: 10, borderWidth: 1, borderColor: c.line,
-                     flexDirection: "row", gap: 6, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.6 : 1 })}>
-            <Icon name="play-outline" size={16} color={c.fg} />
-            <P style={{ fontSize: 14 }}>{L("Смотреть эфир", "Watch stream", "Эфирді көру")}</P>
-          </Pressable>
-        )}
-        <Pressable disabled={busy} onPress={toggle} style={({ pressed }) => ({ flex: 1, height: 40, borderRadius: 10, borderWidth: 1, borderColor: c.line,
-                   flexDirection: "row", gap: 6, alignItems: "center", justifyContent: "center", opacity: pressed || busy ? 0.6 : 1 })}>
-          <Icon name={ch.paused ? "play" : "stop"} size={14} color={ch.paused ? c.fg : c.danger} />
-          <P style={{ fontSize: 14 }}>{ch.paused ? L("Продолжить", "Resume", "Жалғастыру") : L("Стоп", "Stop", "Тоқтату")}</P>
-        </Pressable>
+    <View style={{ gap: 6 }}>
+      {!noName && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: st.ok ? c.danger : c.dim }} />
+          <P style={{ fontWeight: "600", fontSize: 17, flexShrink: 1 }} numberOfLines={1}>{ch.display ?? ch.name.replace(/^@/, "")}</P>
+          {ch.live && <P dim style={{ fontSize: 13 }}>{L("в эфире", "live", "эфирде")}</P>}
+        </View>
+      )}
+      <P dim style={{ fontSize: 13 }}>{st.text}</P>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 18, marginTop: 4 }}>
+        {onWatch && ch.live && link(L("Смотреть эфир", "Watch", "Көру"), onWatch, "play-outline")}
+        {link(ch.paused ? L("Продолжить", "Resume", "Жалғастыру") : L("Стоп", "Stop", "Тоқтату"), toggle,
+              ch.paused ? "play" : "stop", ch.paused ? c.fg : c.danger)}
+        {onAll && link(L("Все каналы ›", "All channels ›", "Барлық арналар ›"), onAll)}
       </View>
       {err && <P style={{ color: c.danger, fontSize: 13 }}>{err}</P>}
     </View>
