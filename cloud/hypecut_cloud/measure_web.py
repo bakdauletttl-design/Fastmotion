@@ -77,11 +77,11 @@ PAGE = r"""<!doctype html>
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
 main{max-width:980px;margin:0 auto;padding:20px 16px 60px}h1{font-weight:500;font-size:22px;margin:0 0 4px}
 .dim{color:var(--dim)}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:14px 0}
-.big{font-size:30px;font-weight:500}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px 18px}
+.big{font-size:30px;font-weight:500}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:10px 18px}
 .grid div b{display:block;font-weight:500;font-size:17px}.grid div span{color:var(--dim);font-size:13px}
 details{border-top:1px solid var(--line);padding:10px 0}details:first-of-type{border-top:0}summary{cursor:pointer;list-style:none}
 summary::-webkit-details-marker{display:none}.row{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}
-.m{display:flex;gap:10px;align-items:center;padding:7px 0;border-top:1px dashed var(--line);flex-wrap:wrap}.m .t{flex:1;min-width:180px}
+.m{display:flex;gap:10px;align-items:center;padding:7px 0;border-top:1px dashed var(--line)}.m .t{flex:1;min-width:0}.m .btns{display:flex;gap:6px;flex-shrink:0}
 button{background:transparent;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:inherit;cursor:pointer}
 button.on.g{border-color:var(--good);color:var(--good)}button.on.b{border-color:var(--bad);color:var(--bad)}
 input{width:90px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font:inherit}
@@ -112,7 +112,7 @@ const open=new Set([...L.querySelectorAll("details[open]")].map(e=>e.dataset.id)
 L.innerHTML=d.reports.map(r=>`<details data-id="${esc(r.id)}" ${open.has(r.id)?"open":""}><summary><div class="row"><b>${esc(r.source)}</b><span class="dim">${r.kind} · ${r.started.replace("T"," ")} · ${r.status}</span></div>
 <div class="row dim"><span>запись ${r.media_minutes} мин</span><span>обработка ${r.processing_minutes} мин</span><span>моментов ${r.moments_found}</span><span>хороших ${r.good}/${r.good+r.bad}</span><span>процессор ${n(r.cpu_avg_pct,"%")} (пик ${n(r.cpu_peak_pct,"%")})</span><span>память ${n(r.ram_avg_mb," МБ")} (пик ${n(r.ram_peak_mb," МБ")})</span><span>ИИ ${r.ai_used?"да, "+(r.tokens_in+r.tokens_out)+" ток.":"нет"}</span></div></summary>
 ${r.moments.map(m=>`<div class="m"><div class="t">${esc(m.title||m.reason||m.clip)}<div class="dim" style="font-size:13px">${m.at_minute!=null?m.at_minute+" мин · ":""}${esc(m.kind)}${m.score!=null?" · оценка "+m.score:""}</div></div>
-<button class="g ${m.good===true?"on":""}" onclick="mark('${esc(m.clip)}',${m.good===true?"null":"true"})">Хороший</button><button class="b ${m.good===false?"on":""}" onclick="mark('${esc(m.clip)}',${m.good===false?"null":"false"})">Плохой</button></div>`).join("")||'<div class="dim">Моментов нет</div>'}</details>`).join("")}
+<div class="btns"><button class="g ${m.good===true?"on":""}" onclick="mark('${esc(m.clip)}',${m.good===true?"null":"true"})">Хороший</button><button class="b ${m.good===false?"on":""}" onclick="mark('${esc(m.clip)}',${m.good===false?"null":"false"})">Плохой</button></div></div>`).join("")||'<div class="dim">Моментов нет</div>'}</details>`).join("")}
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 async function mark(clip,good){await fetch("/measure/mark"+(tok?"?token="+encodeURIComponent(tok):""),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clip,good})});load()}
 function drawPrices(){document.getElementById("prices").innerHTML=Object.keys(LABELS).map(k=>`<label>${LABELS[k]}<input data-k="${k}" value="${P[k]}"></label>`).join("");
