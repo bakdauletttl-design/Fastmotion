@@ -13,6 +13,7 @@ import re
 import statistics
 from dataclasses import dataclass, field
 
+from .. import measure
 from .scenarios import CUES, SIGNAL_TITLES, Scenario
 
 log = logging.getLogger(__name__)
@@ -203,6 +204,7 @@ def ai_review(highlights: list[Highlight], sc: Scenario, title: str, lang_hint: 
             fallbacks="default",
             messages=[{"role": "user", "content": prompt}],
         )
+        measure.ai(resp)
         text = "".join(b.text for b in resp.content if b.type == "text")
         data = json.loads(text[text.index("["): text.rindex("]") + 1])
     except Exception as e:  # сеть, лимиты, кривой JSON: остаёмся при своей оценке

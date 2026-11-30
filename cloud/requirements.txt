@@ -8,4 +8,6 @@ yt-dlp>=2025.1
 faster-whisper>=1.1
 opencv-python-headless>=4.10,<5
 anthropic>=2.0
+# замеры нагрузки процессора и памяти (data/reports, страница /measure)
+psutil>=5.9
 sentry-sdk>=2.0
