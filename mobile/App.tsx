@@ -14,7 +14,7 @@ import Montage from "./src/screens/Montage";
 import Plans from "./src/screens/Plans";
 import Telegram from "./src/screens/Telegram";
 import { SENTRY_DSN } from "./src/config";
-import { c, FONT, Icon, ICON_FONT, IconName, setFontsReady, withFont } from "./src/ui";
+import { c, FONT, Frame, Icon, ICON_FONT, IconName, isCalm, setFontsReady, withFont } from "./src/ui";
 import { loadSettings } from "./src/settings";
 import { useFonts } from "expo-font";
 // только нужные толщины, чтобы приложение было легче
@@ -43,7 +43,9 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>("home");
   const [linking, setLinking] = useState(false);
-  const [skipped, setSkipped] = useState(false);
+  // «Позже» на экране Telegram запоминаем, чтобы он не появлялся при каждом открытии
+  const [skipped, setSkippedState] = useState(() => { try { return globalThis.localStorage?.getItem("hypecut_tg_skip") === "1"; } catch { return false; } });
+  const setSkipped = (v: boolean) => { setSkippedState(v); try { v ? globalThis.localStorage?.setItem("hypecut_tg_skip", "1") : globalThis.localStorage?.removeItem("hypecut_tg_skip"); } catch {} };
   const [look, setLook] = useState(0); // меняется при смене темы или языка: перерисовываем всё
   const [fonts] = useFonts({
     [FONT.regular]: Exo2_400Regular, [FONT.medium]: Exo2_500Medium, [FONT.semibold]: Exo2_600SemiBold,
@@ -86,7 +88,7 @@ function App() {
       </View>
     );
   } else if (!me) {
-    body = <Login onLogin={(u) => { setMe(u); setSkipped(false); }} />;
+    body = <Login onLogin={(u) => { setMe(u); }} />;
   } else if ((!me.telegram_linked && !skipped) || linking) {
     // сразу после регистрации ведём человека в нашего Telegram-бота
     body = (
@@ -116,8 +118,8 @@ function App() {
             return (
               <Pressable key={id} onPress={() => { setTab(id); refresh(); }}
                          style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 3, height: 48 }}>
-                <Icon name={on ? (icon.replace("-outline", "") as IconName) : icon} size={23} color={on ? c.fg : c.dim} />
-                <Text numberOfLines={1} style={withFont({ color: on ? c.fg : c.dim, fontWeight: on ? "600" : "500", fontSize: 11 })}>{title}</Text>
+                {!isCalm() && <Icon name={on ? (icon.replace("-outline", "") as IconName) : icon} size={23} color={on ? c.fg : c.dim} />}
+                <Text numberOfLines={1} style={withFont({ color: on ? c.fg : c.dim, fontWeight: on ? "600" : "500", fontSize: isCalm() ? 13 : 11 })}>{title}</Text>
               </Pressable>
             );
           })}
@@ -129,7 +131,7 @@ function App() {
   return (
     <SafeAreaView key={look} style={{ flex: 1, backgroundColor: c.bg }}>
       <StatusBar style={c.dark ? "light" : "dark"} />
-      {body}
+      <Frame>{body}</Frame>
     </SafeAreaView>
   );
 }

@@ -16,7 +16,7 @@ from hypecut.chat import chat_messages
 from hypecut.clipper import build_clip, make_thumbnail, mean_volume
 from hypecut.detector import AudioPeakDetector, ChatSpikeDetector, Trigger
 
-from . import enhance, variants
+from . import enhance, measure, variants
 from .config import Config
 from .db import DB, is_en
 from .plans import can_receive
@@ -24,6 +24,20 @@ from .sources import Source, from_key
 from .telegram_api import TelegramAPI
 
 log = logging.getLogger(__name__)
+CLIP_CMD = re.compile(r"^\s*!(clip|клип)\b", re.I)
+
+
+def moment_score(trig: Trigger, chat_clips: int = 0) -> int:
+    """Насколько яркий момент, 0..100: для очереди «Ждут решения» и кнопки «Принять все от 80»."""
+    if trig.kind == "chat":      # score = во сколько раз чат громче обычного
+        base = 50 + 12 * (trig.score - 1)
+    elif trig.kind == "audio":   # score = на сколько dB громче обычного
+        base = 45 + 3 * trig.score
+    elif trig.kind == "viewers":  # score = сколько зрителей сделали клип или написали !clip
+        base = 60 + 8 * trig.score
+    else:
+        base = 70
+    return int(max(1, min(99, round(base + 4 * chat_clips))))
 
 
 class SourceRecorder(StreamRecorder):
@@ -41,13 +55,17 @@ class SourceRecorder(StreamRecorder):
         session = Streamlink()
         opts = Options({"disable-ads": True}) if self.source.platform == "twitch" else None
         streams = {}
+        err = None
         try:
             streams = session.streams(self.source.url, options=opts) if opts else session.streams(self.source.url)
         except Exception as e:
-            log.info("streamlink не открыл %s: %s", self.source.key, e)
+            err = e
+            log.warning("streamlink не открыл %s: %s", self.source.key, e)
         if not streams:
             direct = _ytdlp_url(self.source.url)
             if not direct:
+                if err is not None:  # не «офлайн», а настоящая ошибка: покажем её в приложении
+                    raise RuntimeError(f"streamlink: {err}")
                 raise StreamOffline()
             streams = session.streams(("hls://" if ".m3u8" in direct else "httpstream://") + direct)
             if not streams:
@@ -108,6 +126,30 @@ class Dispatcher:
                                          {"channel": channel})
         return len(users)
 
+    async def hours_out(self, user) -> bool:
+        """Часы закончились посреди эфира: запись для человека останавливается, говорим ему об этом один раз в месяц."""
+        key = (user["id"], self.db.month())
+        sent = getattr(self, "_hours_out", set())
+        self._hours_out = sent
+        if key in sent:
+            return False
+        sent.add(key)
+        en = is_en(user)
+        title = "Processing hours are over" if en else "Часы обработки закончились"
+        body = ("HypeCut paused recording. Add hours or upgrade to keep catching moments." if en else
+                "HypeCut остановил запись эфира. Добавь часы или смени тариф, чтобы не пропустить моменты.")
+        if self.api and user["telegram_chat_id"]:
+            try:
+                await self.api.send_message(user["telegram_chat_id"], f"⏳ {title}\n{body}")
+            except Exception:
+                log.exception("Не удалось написать в Telegram")
+        if self.push:
+            try:
+                await self.push.send([user["id"]], title, body, {"screen": "plans"})
+            except Exception:
+                log.exception("Не удалось отправить пуш")
+        return True
+
     def needs(self, channel: str) -> variants.Want:
         """Что нужно подписчикам канала: лучшее качество, длинные клипы, вертикаль."""
         plans = [p for p in (self.db.plan_of(u) for u in self.db.followers(channel)) if p]
@@ -130,6 +172,8 @@ class Dispatcher:
             plan = self.db.plan_of(user)
             if not can_receive(plan, self.db.received_in_stream(user["id"], clip["stream_id"])):
                 continue
+            if only is None and plan.hours is not None and (self.db.hours_left(user["id"], plan) or 0) <= 0:
+                continue  # часы закончились: новые моменты не шлём, свой клип кнопкой всё ещё можно
             ok = False
             if self.api and user["telegram_chat_id"]:
                 path, w = await asyncio.to_thread(variants.for_telegram, self.cfg.clips_dir, clip,
@@ -159,6 +203,8 @@ class ChannelWorker:
                  max_height: int = 720):
         self.cfg, self.db, self.dispatcher, self.channel = cfg, db, dispatcher, channel
         self.twitch = twitch
+        self.speed = getattr(dispatcher, "speed", None)  # замеры скорости (data/timings.csv)
+        self.on_hours_out = None  # менеджер ставит сюда poke: у кого-то закончились часы
         self.max_height = max_height  # в каком качестве писать стрим: лучшее, что нужно подписчикам
         self.source = from_key(channel)
         # буфер с запасом под длинные клипы Max
@@ -176,6 +222,20 @@ class ChannelWorker:
     def stream_id(self) -> str:
         return f"{self.channel}_{int(self.recorder.started_at or 0)}"
 
+    def _measure_live(self) -> str:
+        """Отчёт замеров на каждый эфир: начинается с первого куска записи, заканчивается вместе с эфиром."""
+        sid = self.stream_id
+        if getattr(self, "_msid", None) != sid:
+            self.measure_end()
+            self._msid = sid
+            measure.start(sid, "live", self.channel, self.source.name.lstrip("@"))
+        return sid
+
+    def measure_end(self) -> None:
+        if getattr(self, "_msid", None):
+            measure.finish(self._msid)
+            self._msid = None
+
     def start(self) -> None:
         self.recorder.on_segment(self._on_segment)
         self._tasks = [asyncio.create_task(self.recorder.run())]
@@ -190,6 +250,7 @@ class ChannelWorker:
         for t in [*self._tasks, *self._pending]:
             t.cancel()
         await asyncio.gather(*self._tasks, *self._pending, return_exceptions=True)
+        self.measure_end()
         log.info("Перестал следить за %s", self.channel)
 
     async def _chat_loop(self) -> None:
@@ -203,12 +264,25 @@ class ChannelWorker:
                     now = time.time()
                     self.messages.append((now, nick, text))
                     trig = self.chat.add_message(text, now)
+                    if not trig and CLIP_CMD.match(text):
+                        trig = self.clip_command(nick, now)
                     if trig:
                         self.fire(trig)
                     if not self.recorder.live:
                         break
             finally:
                 await stream.aclose()
+
+    def clip_command(self, nick: str, now: float) -> Trigger | None:
+        """Зрители пишут в чат !clip: двое разных за 30 секунд = момент (работает и на маленьких стримах)."""
+        self._clip_cmds = [(t, n) for t, n in getattr(self, "_clip_cmds", []) if t > now - 30]
+        self._clip_cmds.append((now, nick.lower()))
+        who = {n for _, n in self._clip_cmds}
+        if len(who) >= 2:
+            self._clip_cmds = []
+            # момент был за несколько секунд до первой команды
+            return Trigger(at=now - 8, reason=f"!clip от {len(who)} зрителей", score=len(who), kind="viewers")
+        return None
 
     async def _viewer_clips_loop(self, every: float = 60) -> None:
         """Сигнал «зрители сами делают клипы»: если за 2 минуты их сделали двое и больше, момент точно яркий."""
@@ -234,12 +308,41 @@ class ChannelWorker:
                 await self.dispatcher.announce_live(self.channel)
             except Exception:
                 log.exception("Не удалось сообщить об эфире %s", self.channel)
+        self._charge(seg.duration)
+        msid = self._measure_live()
+        measure.media(msid, seg.duration)
+        t0 = time.time()
         level = await mean_volume(seg.path)
+        measure.work(msid, time.time() - t0)
+        if self.speed:
+            self.speed.segment(seg.duration, time.time() - t0)
         if level is None:
             return
         trig = self.audio.add_level(level, at=seg.end - seg.duration / 2)
         if trig:
             self.fire(trig)
+
+    def _charge(self, seconds: float, every: float = 60.0) -> None:
+        """Часы обработки: эфир, который HypeCut смотрит, списывается раз в минуту у каждого подписчика канала."""
+        self._unbilled = getattr(self, "_unbilled", 0.0) + seconds
+        if self._unbilled < every:
+            return
+        hours, self._unbilled = self._unbilled / 3600, 0.0
+        out = False
+        for user in self.db.followers(self.channel):
+            plan = self.db.plan_of(user)
+            if plan is not None and plan.hours is not None:
+                try:
+                    self.db.spend_hours(user["id"], plan, hours)
+                    if (self.db.hours_left(user["id"], plan) or 0) <= 0:
+                        out = True
+                        task = asyncio.create_task(self.dispatcher.hours_out(user))
+                        self._pending.add(task)
+                        task.add_done_callback(self._pending.discard)
+                except Exception:
+                    log.exception("Не удалось списать часы")
+        if out and self.on_hours_out:
+            self.on_hours_out()  # менеджер пересчитает, какие эфиры писать, и остановит лишние
 
     def fire(self, trig: Trigger) -> bool:
         if not self.recorder.live or trig.at - self._last < self.cfg.cooldown:
@@ -285,8 +388,13 @@ class ChannelWorker:
         extra_pre, extra_post = (cfg.long_extra_pre, cfg.long_extra_post) if need.long and not window else (0.0, 0.0)
         start, end = window or (trig.at - cfg.pre_roll - extra_pre, trig.at + cfg.post_roll + extra_post)
         wait = end - time.time() + cfg.segment_seconds + 1
+        t_wait = time.time()
         if wait > 0:
             await asyncio.sleep(wait)
+        t_ready = time.time()
+        msid = getattr(self, "_msid", None)
+        measure.CURRENT.set(msid)  # токены нейросети для заголовка попадут в отчёт этого эфира
+        t_work = time.time()
         segments = self.recorder.segments_between(start, end)
         if not segments:
             return None
@@ -304,12 +412,21 @@ class ChannelWorker:
             return None
         thumb = await make_thumbnail(out, out.with_suffix(".jpg"))
         height = await asyncio.to_thread(enhance.video_height, out)
+        cam = await asyncio.to_thread(enhance.cam_info, out)  # где вебка и лицо стримера: редактор сразу держит лицо в кадре
+        t_cut = time.time()
+        around = [(n, m) for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 20]
         chat = [f"{n}: {m}" for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 4][-8:]
+        chat_clips = len({n.lower() for n, m in around if CLIP_CMD.match(m)})
         # речь стримера: для субтитров в вертикали и для заголовка
-        words = await asyncio.to_thread(enhance.transcribe, out)
+        speech_res = await asyncio.to_thread(enhance.speech.transcribe, out)
+        words = speech_res.words
+        if speech_res.status == "error":
+            log.warning("Субтитры для клипа %s не получились: %s", clip_id, speech_res.error)
         transcript = " ".join(w.text for w in words)
+        t_speech = time.time()
         title = await asyncio.to_thread(enhance.make_title, self.source.name.lstrip("@"), transcript,
                                         chat, trig.reason)
+        t_title = time.time()
         # настоящее начало: клип начинается с ключевого кадра, это может быть на 1–2 с раньше start
         real_start = built.get("start", max(start, segments[0].start))
         duration = round(end - real_start, 1)
@@ -323,9 +440,25 @@ class ChannelWorker:
                          messages=json.dumps(chat, ensure_ascii=False), title=title,
                          transcript=transcript or None,
                          words=json.dumps([[w.start, w.end, w.text] for w in words], ensure_ascii=False),
-                         height=height, trim_start=trim_start, trim_end=trim_end)
+                         sub_status=speech_res.status, sub_lang=speech_res.language, sub_error=speech_res.error,
+                         height=height, trim_start=trim_start, trim_end=trim_end,
+                         # очередь на экране «Эфир»: свои клипы сразу приняты, найденные ждут решения
+                         status="approved" if only_user is not None else "pending",
+                         score=moment_score(trig, chat_clips), viewer_clips=chat_clips or None,
+                         stream_at=round(real_start - (self.recorder.started_at or real_start), 1),
+                         cam=json.dumps(cam) if cam else None)
         count = await self.dispatcher.deliver(clip_id, only=only_user)
-        log.info("Клип %s (%sp) разослан %d подписчикам", clip_id, height, count)
+        measure.work(msid, time.time() - t_work)
+        measure.moment(msid, clip_id, kind=trig.kind, score=round(float(trig.score or 0), 1), reason=trig.reason,
+                       title=title, at=real_start - (self.recorder.started_at or real_start))
+        done = time.time()
+        if self.speed:
+            self.speed.clip({"time": datetime.now().isoformat(timespec="seconds"), "channel": self.channel, "clip": clip_id,
+                             "kind": trig.kind, "clip_seconds": duration, "wait_postroll": t_ready - t_wait,
+                             "cut": t_cut - t_ready, "speech": t_speech - t_cut, "title": t_title - t_speech,
+                             "deliver": done - t_title, "after_moment_end": done - end, "moment_to_clip": done - trig.at})
+        log.info("Клип %s (%sp) разослан %d подписчикам за %.0f с после момента (обработка %.0f с)",
+                 clip_id, height, count, done - trig.at, done - t_ready)
         return clip_id
 
 
@@ -338,22 +471,46 @@ class Manager:
         self._factory = worker_factory or (lambda ch: ChannelWorker(
             cfg, db, dispatcher, ch, twitch=twitch, max_height=dispatcher.needs(ch).height))
         self._wake = asyncio.Event()
+        self._overflow: set[str] = set()
 
     def worker(self, key: str) -> ChannelWorker | None:
         return self.workers.get(key)
 
     def status(self, key: str) -> dict:
-        """Идёт ли сейчас эфир у канала и сколько клипов сделано за последние 12 часов."""
+        """Идёт ли сейчас эфир у канала, что с записью и сколько клипов сделано за последние 12 часов."""
         w = self.workers.get(key)
         live = bool(w and w.recorder.live)
-        return {"live": live, "stream_id": w.stream_id if live else None,
+        if w is None:
+            rec = ("max_streams", f"Этот компьютер уже пишет {self.cfg.max_streams} эфира (MAX_STREAMS в config.env)") \
+                if key in self._overflow else ("stopped", "Запись выключена: нет тарифа или закончились часы")
+        else:
+            state = getattr(w.recorder, "state", "") or ""
+            rec = ("recording" if live else "error" if state.startswith("ошибка") else "waiting", state)
+        return {"live": live, "stream_id": w.stream_id if live else None, "rec": rec[0], "rec_text": rec[1],
                 "clips_recent": self.db.clips_since(key, time.time() - 12 * 3600)}
 
     def poke(self) -> None:
         self._wake.set()
 
+    def _log_states(self) -> None:
+        """Пишет в лог каждую смену состояния записи канала: по логу видно, что случилось с эфиром."""
+        seen = getattr(self, "_seen", {})
+        for key in set(self.workers) | self._overflow | set(seen):
+            st = self.status(key) if (key in self.workers or key in self._overflow) else {"rec": "off", "rec_text": "не пишу: Стоп, нет тарифа или часов, или канал удалён"}
+            cur = (st["rec"], st["rec_text"])
+            if seen.get(key) != cur:
+                log.info("Канал %s: %s %s", key, cur[0], cur[1])
+                seen[key] = cur
+        self._seen = seen
+
     async def reconcile(self) -> None:
-        wanted = [ch for ch, _ in self.db.wanted_channels()][: self.cfg.max_streams]
+        every = [ch for ch, _ in self.db.wanted_channels()]
+        wanted = every[: self.cfg.max_streams]
+        self._overflow = set(every[self.cfg.max_streams:])  # нужны, но не влезли: экран скажет почему
+        try:
+            self._log_states()
+        except Exception:
+            pass
         for ch in list(self.workers):
             if ch not in wanted:
                 await self.workers.pop(ch).stop()
@@ -365,8 +522,16 @@ class Manager:
                 await self.workers.pop(ch).stop()
             if ch not in self.workers:
                 w = self._factory(ch)
+                if hasattr(w, "on_hours_out"):
+                    w.on_hours_out = self.poke
                 w.start()
                 self.workers[ch] = w
+
+    def measure_tick(self) -> None:
+        """Эфир кончился: отчёт замеров этого эфира готов."""
+        for w in self.workers.values():
+            if getattr(w, "_msid", None) and not w.recorder.live:
+                w.measure_end()
 
     def cleanup(self) -> int:
         """Удаляет файлы старых клипов: в Telegram они уже есть, место на сервере не бесконечное."""
@@ -394,6 +559,7 @@ class Manager:
             while True:
                 try:
                     await self.reconcile()
+                    self.measure_tick()
                     if time.time() - last_cleanup > 3600:
                         self.cleanup()
                         last_cleanup = time.time()

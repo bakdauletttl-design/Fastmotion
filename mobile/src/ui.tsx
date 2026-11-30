@@ -1,4 +1,4 @@
-// Стиль HypeCut: тёмный фон, светлый текст, изумрудный акцент
+// Стиль HypeCut: спокойный минимализм. Мягкий тёмный фон, светло-серый текст, акцент только у главного действия
 import React from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextStyle, View, ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -11,13 +11,16 @@ export function Icon(p: { name: IconName; size?: number; color?: string }) {
 export const ICON_FONT = Ionicons.font;
 
 // Темы оформления: человек выбирает в профиле. Изумрудная тёмная совпадает с фирменными токенами (brand/tokens.json)
-export type ThemeId = "emerald" | "light" | "neon" | "sunset";
+export type ThemeId = "calm" | "emerald" | "light" | "neon" | "sunset";
 type Palette = {
   bg: string; fg: string; dim: string; line: string; card: string; raised: string;
   accent: string; accentDim: string; onAccent: string; danger: string; dark: boolean; radius: number;
 };
 
 export const THEMES: Record<ThemeId, Palette> = {
+  // «Минимализм» (по умолчанию): ничего не режет глаза, цвет почти только у красной точки эфира
+  calm: { bg: "#0E0F11", fg: "#E6E6E8", dim: "#7C7F86", line: "#1C1E22", card: "#15171A", raised: "#1C1E22",
+          accent: "#E6E6E8", accentDim: "rgba(230,230,232,0.08)", onAccent: "#0E0F11", danger: "#E5484D", dark: true, radius: 12 },
   emerald: { bg: "#000000", fg: "#FFFFFF", dim: "#8A8A8E", line: "rgba(255,255,255,0.08)", card: "#141416", raised: "#1F1F22",
              accent: "#2EE59D", accentDim: "rgba(46,229,157,0.14)", onAccent: "#00140C", danger: "#FF5A5A", dark: true, radius: 14 },
   light: { bg: "#F2F2F4", fg: "#111113", dim: "#6E6E73", line: "rgba(0,0,0,0.08)", card: "#FFFFFF", raised: "#E9E9EC",
@@ -29,7 +32,8 @@ export const THEMES: Record<ThemeId, Palette> = {
 };
 
 /** Текущие цвета. Меняются на месте при смене темы, потом приложение перерисовывается целиком. */
-export const c: Palette = { ...THEMES.emerald };
+export const c: Palette = { ...THEMES.calm };
+export const isCalm = () => c.bg === THEMES.calm.bg;
 
 // Шрифт приложения Exo 2 (выбран владельцем): игровой, с казахскими буквами
 export const FONT = {
@@ -54,7 +58,7 @@ function withFont(style: any) {
 }
 
 export function applyTheme(id: ThemeId) {
-  Object.assign(c, THEMES[id] ?? THEMES.emerald);
+  Object.assign(c, THEMES[id] ?? THEMES.calm);
   Object.assign(s, makeStyles());
 }
 
@@ -116,14 +120,26 @@ export function Tag(p: { children: React.ReactNode }) {
 }
 
 export function Screen(p: { children: React.ReactNode; style?: ViewStyle }) {
-  return <View style={[s.screen, p.style]}>{p.children}</View>;
+  // ScrollView: на невысоком экране (ноутбук, маленький телефон) нижние кнопки можно докрутить
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: c.bg }} contentContainerStyle={[s.screen, { flex: undefined, flexGrow: 1 }, p.style]}
+                keyboardShouldPersistTaps="handled">
+      {p.children}
+    </ScrollView>
+  );
 }
 
 export { withFont };
 
+/** На широком экране ПК приложение не растягивается во всю ширину: колонка как на телефоне, по центру. */
+export const WEB_MAX = 560;
+export function Frame({ children, max = WEB_MAX }: { children: React.ReactNode; max?: number }) {
+  return <View style={{ flex: 1, width: "100%", maxWidth: max, alignSelf: "center" }}>{children}</View>;
+}
+
 const makeStyles = () => ({
   screen: { flex: 1, backgroundColor: c.bg, paddingHorizontal: 20 },
-  h1: { color: c.fg, fontSize: 26, fontWeight: "700", letterSpacing: -0.5, marginBottom: 4 },
+  h1: { color: c.fg, fontSize: 26, fontWeight: isCalm() ? "600" : "700", letterSpacing: -0.5, marginBottom: 4 },
   p: { color: c.fg, fontSize: 15, lineHeight: 21 },
   btn: { height: 48, borderRadius: 12, alignItems: "center", justifyContent: "center", paddingHorizontal: 16 },
   primary: { backgroundColor: c.accent },

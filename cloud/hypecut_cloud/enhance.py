@@ -15,47 +15,23 @@ from pathlib import Path
 
 from hypecut.paths import FFMPEG
 
+from . import measure
+
 log = logging.getLogger(__name__)
 
 ACCENT_ASS = "&H009DE52E"  # #2EE59D в формате ASS (BGR)
 W, H = 1080, 1920
 
 
-@dataclass
-class Word:
-    start: float
-    end: float
-    text: str
-
-
 # ---------- речь ----------
-_whisper = None
+# само распознавание живёт в speech.py: там же статус (готово / нет речи / ошибка) и выбор языка
+from .speech import Word  # noqa: E402  (тот же Word, что и раньше: start, end, text)
+from . import speech  # noqa: E402
 
 
-def _model():
-    global _whisper
-    if _whisper is None:
-        from faster_whisper import WhisperModel
-        name = os.environ.get("WHISPER_MODEL", "small")
-        _whisper = WhisperModel(name, device="cpu", compute_type="int8",
-                                cpu_threads=int(os.environ.get("WHISPER_THREADS", "2")))
-    return _whisper
-
-
-def transcribe(video: Path) -> list[Word]:
-    """Распознаёт речь в клипе с таймингом каждого слова. Пустой список, если whisper нет."""
-    if os.environ.get("HYPECUT_SUBTITLES", "1") == "0":
-        return []
-    try:
-        segments, _ = _model().transcribe(str(video), word_timestamps=True, vad_filter=True,
-                                          beam_size=1, condition_on_previous_text=False)
-        return [Word(w.start, w.end, w.word.strip()) for s in segments for w in (s.words or [])
-                if w.word.strip()]
-    except ImportError:
-        return []
-    except Exception:
-        log.exception("Не получилось распознать речь в %s", video.name)
-        return []
+def transcribe(video: Path, language: str | None = None) -> list[Word]:
+    """Только слова (для старого кода). Статус и ошибку даёт speech.transcribe."""
+    return speech.transcribe(video, language).words
 
 
 def _ts(t: float) -> str:
@@ -91,41 +67,68 @@ def ass_color(hex_rgb: str | None, default: str) -> str:
 
 
 FONTS_DIR = Path(__file__).parent / "fonts"
-# шрифты для субтитров и заголовка (все с кириллицей); ширина: насколько уменьшить, чтобы влезло
+# шрифты для субтитров и заголовка (все с кириллицей); ширина: насколько уменьшить, чтобы влезло.
+# classic = Exo 2 Black, как в приложении: в нём есть и казахские буквы (ә ғ қ ң ө ұ ү һ і)
 FONTS: dict[str, tuple[str, float]] = {
-    "classic": ("DejaVu Sans", 1.0),
+    "classic": ("Exo 2 Black", 1.0),
     "russo": ("Russo One", 1.0),
     "rubik": ("Rubik Mono One", 0.78),
     "lobster": ("Lobster", 1.1),
     "pixel": ("Press Start 2P", 0.62),
 }
+KAZAKH = set("әғқңөұүһіӘҒҚҢӨҰҮҺІ")
+NO_KAZAKH = {"russo"}  # в Russo One нет казахских букв: такие субтитры пишем шрифтом classic
+
+
+def font_for(font: str, text: str) -> str:
+    font = font if font in FONTS else "classic"
+    return "classic" if font in NO_KAZAKH and KAZAKH & set(text) else font
+
+
+def caption_size(width: int, height: int, scale: float = 1.0) -> int:
+    """Размер букв субтитров. От «узкой» стороны кадра: в 9:16, 1:1 и 16:9 текст одного вида."""
+    return max(12, int(min(width, height * 0.75) * 0.08 * max(0.5, min(2.0, scale or 1.0))))
+
+
+def word_groups(words: list[Word], size: int = 3, pause: float = 0.6) -> list[list[Word]]:
+    """То же, что chunks(): так же делит и редактор, поэтому превью и готовое видео совпадают."""
+    return chunks(words, size)
 
 
 def write_ass(words: list[Word], out: Path, width: int = W, height: int = H, y: int | None = None,
               hook: str | None = None, hook_y: int | None = None, hook_seconds: float = 3.0,
-              font: str = "classic", colors: dict | None = None) -> Path | None:
-    """Крупные субтитры в стиле TikTok: белые слова, текущее слово зелёное.
+              font: str = "classic", colors: dict | None = None, x: int | None = None,
+              size: float = 1.0, upper: bool = True, highlight: bool = True, outline: bool = True,
+              shadow: bool = True) -> Path | None:
+    """Крупные субтитры в стиле TikTok: слова фразами по 2–3, слово, которое звучит сейчас, другим цветом.
 
+    x, y: центр субтитров в пикселях кадра (человек двигает их в редакторе); size: масштаб букв;
+    upper: заглавными; highlight: подсвечивать текущее слово.
     hook: заголовок клипа крупными жёлтыми буквами в первые секунды, чтобы зритель не пролистал.
     """
     if not words and not hook:
         return None
     y = y if y is not None else int(height * 0.62)
-    face, k = FONTS.get(font, FONTS["classic"])
+    x = x if x is not None else width // 2
+    all_text = " ".join(w.text for w in words) + (hook or "")
+    face, k = FONTS[font_for(font, all_text)]
     colors = colors or {}
     text_c = ass_color(colors.get("text"), "&H00FFFFFF")      # обычные слова
     word_c = ass_color(colors.get("word"), ACCENT_ASS)        # слово, которое звучит сейчас
     hook_c = ass_color(colors.get("title"), HOOK_ASS)         # заголовок-крючок
-    size = int(width * 0.08 * k)
+    fs = int(caption_size(width, height, size) * k)
+    border = max(2, fs // 14) if outline else 0
+    sh = max(1, fs // 40) if shadow else 0
+    margin = int(width * 0.05)
     lines = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
-        "WrapStyle: 0", "", "[V4+ Styles]",
+        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Cap,{face},{size},{text_c},{text_c},&H00000000,&H64000000,"
-        "1,0,0,0,100,100,0,0,1,6,2,5,60,60,0,1",
-        f"Style: Hook,{face},{int(width * 0.082 * k)},{hook_c},{hook_c},&H00000000,&H64000000,"
+        f"Style: Cap,{face},{fs},{text_c},{text_c},&H00000000,&H64000000,"
+        f"1,0,0,0,100,100,0,0,1,{border},{sh},5,{margin},{margin},0,1",
+        f"Style: Hook,{face},{int(caption_size(width, height) * 1.03 * k)},{hook_c},{hook_c},&H00000000,&H64000000,"
         f"1,0,0,0,100,100,0,0,1,{max(4, width // 120)},3,5,{int(width * 0.04)},{int(width * 0.04)},0,1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
@@ -135,15 +138,22 @@ def write_ass(words: list[Word], out: Path, width: int = W, height: int = H, y: 
         lines.append(f"Dialogue: 1,{_ts(0)},{_ts(hook_seconds)},Hook,,0,0,0,,"
                      f"{{\\an5\\pos({width // 2},{hy})\\fscx70\\fscy70\\t(0,150,\\fscx100\\fscy100)}}"
                      + _clean(hook).upper())
-    for group in chunks(words):
+    show = (lambda t: _clean(t).upper()) if upper else _clean
+    for group in word_groups(words):
         if hook and group[-1].end <= hook_seconds:
             continue  # пока висит заголовок, субтитры не мешают
+        if not highlight:
+            lines.append(f"Dialogue: 0,{_ts(group[0].start)},{_ts(group[-1].end + 0.25)},Cap,,0,0,0,,"
+                         f"{{\\an5\\pos({x},{y})}}" + " ".join(show(w.text) for w in group))
+            continue
         for i, w in enumerate(group):
             end = group[i + 1].start if i + 1 < len(group) else w.end + 0.25
-            parts = [(f"{{\\c{word_c}}}" if j == i else "") + _clean(x.text).upper() +
-                     (f"{{\\c{text_c}}}" if j == i else "") for j, x in enumerate(group)]
+            if end <= w.start:
+                continue
+            parts = [(f"{{\\c{word_c}}}" if j == i else "") + show(z.text) +
+                     (f"{{\\c{text_c}}}" if j == i else "") for j, z in enumerate(group)]
             lines.append(f"Dialogue: 0,{_ts(w.start)},{_ts(end)},Cap,,0,0,0,,"
-                         f"{{\\pos({width // 2},{y})}}" + " ".join(parts))
+                         f"{{\\an5\\pos({x},{y})}}" + " ".join(parts))
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
 
@@ -192,6 +202,39 @@ def find_layout(video: Path, samples: int = 8) -> Layout:
     if layout.kind == "split" and layout.box and grays:
         layout.box = snap_to_webcam(cv2, grays, layout.box, layout.face, sw, sh)
     return layout
+
+
+def cam_info(video: Path) -> dict | None:
+    """Где на кадре стример: окно вебки (доли кадра 0..1) и центр лица. Для редактора: шаблон «вебка сверху» и кадр 9:16 по лицу."""
+    try:
+        lay = find_layout(video)
+    except Exception:  # noqa: BLE001
+        log.exception("Не получилось найти лицо в %s", video)
+        return None
+    if not lay.src_w or not lay.src_h:
+        return None
+    out: dict = {"kind": lay.kind}
+    if lay.kind == "split" and lay.box:
+        x, y, w, h = lay.box
+        out["cam"] = {"x": round(x / lay.src_w, 4), "y": round(y / lay.src_h, 4), "w": round(w / lay.src_w, 4), "h": round(h / lay.src_h, 4)}
+    if lay.face:
+        fx, fy, fw, fh = lay.face
+        out["face_x"], out["face_y"] = round((fx + fw / 2) / lay.src_w, 4), round((fy + fh / 2) / lay.src_h, 4)
+    elif lay.cx is not None:
+        out["face_x"] = round(lay.cx / lay.src_w, 4)
+    return out if len(out) > 1 else None
+
+
+HUMAN_REASON = (("dB", "громкий звук"), ("!clip", "зрители просили клип"), ("Чат", "всплеск в чате"))
+
+
+def human_reason(reason: str | None) -> str | None:
+    """«звук +12.0 dB» новичку непонятно: показываем простыми словами."""
+    if not reason:
+        return reason
+    if re.search(r"\bdB\b", reason):
+        return "Громкий звук"
+    return reason
 
 
 def snap_to_webcam(cv2, grays, box, face, sw: int, sh: int):
@@ -352,15 +395,49 @@ def punch_in(vw: int, vh: int, at: float | None, zoom: float = 0.12, length: flo
             f"crop={vw}:{vh}:(iw-{vw})/2:(ih-{vh})/2,setsar=1")
 
 
+def _cap_kwargs(cap: dict | None, vw: int, vh: int) -> dict:
+    """Настройки субтитров из редактора -> аргументы write_ass. Позиция: доли кадра (0..1)."""
+    cap = cap or {}
+    out: dict = {}
+    if cap.get("x") is not None:
+        out["x"] = int(vw * min(0.95, max(0.05, float(cap["x"]))))
+    if cap.get("y") is not None:
+        out["y"] = int(vh * min(0.96, max(0.04, float(cap["y"]))))
+    for k in ("size", "upper", "highlight", "outline", "shadow"):
+        if cap.get(k) is not None:
+            out[k] = cap[k]
+    return out
+
+
+def _burn(src: Path, out: Path, vf: str, ass: Path | None, height: int, cut: list[str], complex_graph: bool) -> subprocess.CompletedProcess:
+    """Кодирует видео, при необходимости впекая субтитры (ass) поверх готового кадра."""
+    sub = f"ass='{_ass_path(ass)}':fontsdir='{_ass_path(FONTS_DIR)}'" if ass else None
+    if complex_graph:
+        graph = vf + (f";[base]{sub}[v]" if sub else ";[base]null[v]")
+        video = ["-filter_complex", graph, "-map", "[v]", "-map", "0:a?"]
+    else:
+        video = ["-vf", vf + (f",{sub}" if sub else "")]
+    return subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", *cut, "-i", str(src), *video,
+                           "-c:v", "libx264", "-preset", "veryfast", "-crf", "22" if complex_graph else "21", *rate_args(height),
+                           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)],
+                          capture_output=True)
+
+
+def _clip_words(words: list[Word] | None, ss: float, t: float | None, shift: bool) -> list[Word]:
+    d = ss if shift else 0.0  # слова из редактора уже в секундах готового клипа
+    return [Word(w.start - d, w.end - d, w.text) for w in (words or []) if w.end > d and (t is None or w.start < d + t)]
+
+
 def make_vertical(src: Path, out: Path, words: list[Word] | None = None, height: int = 1080,
                   ss: float = 0.0, t: float | None = None, title: str | None = None,
                   moment: float | None = None, font: str = "classic", shift_words: bool = True,
-                  colors: dict | None = None) -> Path | None:
+                  colors: dict | None = None, cap: dict | None = None) -> Path | None:
     """Вертикальная 9:16 версия в стиле клиперов.
 
     Вебка сверху и игра снизу (или кадр по лицу), заголовок-крючок в начале, субтитры по словам,
     наезд камеры на самом моменте. height: качество (ширина вертикали); ss и t: с какой секунды
-    и сколько взять из исходника; moment: секунда момента внутри готового клипа.
+    и сколько взять из исходника; moment: секунда момента внутри готового клипа;
+    cap: где и как рисовать субтитры (x, y доли кадра, size, upper, highlight, outline, shadow).
     """
     layout = find_layout(src)
     vw, vh = size_for(height)
@@ -368,18 +445,11 @@ def make_vertical(src: Path, out: Path, words: list[Word] | None = None, height:
     hook_y = sub_y - int(vh * 0.073) if layout.kind == "split" else int(vh * 0.2)
     if layout.kind == "split":
         sub_y = hook_y + int((vh - hook_y) * 0.42)  # субтитры посередине игры, как в примерах
-    d = ss if shift_words else 0.0  # слова из редактора уже в секундах готового клипа
-    shifted = [Word(w.start - d, w.end - d, w.text) for w in (words or [])
-               if w.end > d and (t is None or w.start < d + t)]
-    ass = write_ass(shifted, out.with_suffix(".ass"), vw, vh, y=sub_y, hook=title, hook_y=hook_y, font=font,
-                    colors=colors)
-    graph += f";[base]ass='{_ass_path(ass)}':fontsdir='{_ass_path(FONTS_DIR)}'[v]" if ass else ";[base]null[v]"
+    shifted = _clip_words(words, ss, t, shift_words)
+    ass = write_ass(shifted, out.with_suffix(".ass"), vw, vh, **{"y": sub_y, **_cap_kwargs(cap, vw, vh)},
+                    hook=title, hook_y=hook_y, font=font, colors=colors)
     cut = (["-ss", f"{ss:.2f}"] if ss else []) + (["-t", f"{t:.2f}"] if t else [])
-    p = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", *cut, "-i", str(src),
-                        "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", *rate_args(height),
-                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)],
-                       capture_output=True)
+    p = _burn(src, out, graph, ass, height, cut, complex_graph=True)
     if ass:
         ass.unlink(missing_ok=True)
     if p.returncode != 0 or not out.exists():
@@ -390,13 +460,56 @@ def make_vertical(src: Path, out: Path, words: list[Word] | None = None, height:
     return out
 
 
-def make_horizontal(src: Path, out: Path, height: int, ss: float = 0.0, t: float | None = None) -> Path | None:
-    """Обычная 16:9 версия нужного качества и длины."""
+ASPECTS = {"16:9": (16, 9), "1:1": (1, 1), "4:5": (4, 5), "3:4": (3, 4), "4:3": (4, 3), "5:4": (5, 4)}
+
+
+def video_size(path: Path) -> tuple[int, int] | None:
+    """Ширина и высота кадра (ffprobe лежит рядом с ffmpeg)."""
+    ff = Path(FFMPEG)
+    probe = str(ff.with_name(ff.name.replace("ffmpeg", "ffprobe")))
+    try:
+        p = subprocess.run([probe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                            "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=30)
+        w, h = p.stdout.strip().splitlines()[0].split(",")[:2]
+        return int(w), int(h)
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return None
+
+
+def aspect_size(aspect: str | None, height: int, src: tuple[int, int] | None) -> tuple[int, int]:
+    """Размер готового кадра для aspect_filter: нужен, чтобы субтитры встали ровно на кадр."""
+    a, b = ASPECTS.get(aspect or "16:9", (16, 9))
+    if (a, b) == (16, 9):
+        sw, sh = src or (16, 9)
+        return int(round(sw * height / sh / 2)) * 2, height
+    return int(height * a / b) // 2 * 2, height // 2 * 2
+
+
+def aspect_filter(aspect: str | None, height: int) -> str:
+    """16:9 — кадр целиком, без обрезки. Другие форматы: вырезаем середину кадра нужной формы и масштабируем."""
+    a, b = ASPECTS.get(aspect or "16:9", (16, 9))
+    if (a, b) == (16, 9):
+        return f"scale=-2:{height},setsar=1"
+    return (f"crop='min(iw,ih*{a}/{b})':'min(ih,iw*{b}/{a})',"
+            f"scale={int(height * a / b) // 2 * 2}:{height // 2 * 2},setsar=1")
+
+
+def make_horizontal(src: Path, out: Path, height: int, ss: float = 0.0, t: float | None = None,
+                    aspect: str | None = None, words: list[Word] | None = None, title: str | None = None,
+                    font: str = "classic", colors: dict | None = None, cap: dict | None = None,
+                    shift_words: bool = True) -> Path | None:
+    """Обычная 16:9 версия нужного качества и длины (или 1:1, 4:5, 3:4, 4:3, 5:4 из середины кадра).
+    С words/title субтитры и заголовок впекаются в кадр так же, как в вертикали."""
     cut = (["-ss", f"{ss:.2f}"] if ss else []) + (["-t", f"{t:.2f}"] if t else [])
-    p = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", *cut, "-i", str(src),
-                        "-vf", f"scale=-2:{height},setsar=1", "-c:v", "libx264", "-preset", "veryfast",
-                        "-crf", "21", *rate_args(height), "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)], capture_output=True)
+    shifted = _clip_words(words, ss, t, shift_words)
+    ass = None
+    if shifted or title:
+        vw, vh = aspect_size(aspect, height, video_size(src))
+        ass = write_ass(shifted, out.with_suffix(".ass"), vw, vh, **{"y": int(vh * 0.8), **_cap_kwargs(cap, vw, vh)},
+                        hook=title, hook_y=int(vh * 0.16), font=font, colors=colors)
+    p = _burn(src, out, aspect_filter(aspect, height), ass, height, cut, complex_graph=False)
+    if ass:
+        ass.unlink(missing_ok=True)
     if p.returncode != 0 or not out.exists():
         log.warning("Не получилось сделать %dp версию: %s", height, p.stderr.decode(errors="replace")[-300:])
         return None
@@ -507,7 +620,7 @@ def simple_title(transcript: str, chat: list[str], reason: str) -> str:
     if len(meaningful) >= 3:
         phrase = " ".join(words[:8])
         return f"«{phrase[:60]}»"
-    return reason or "Яркий момент"
+    return "Громкий момент" if reason and "dB" in reason else "Яркий момент"
 
 
 def ai_title(channel: str, transcript: str, chat: list[str], reason: str) -> str | None:
@@ -536,6 +649,7 @@ def ai_title(channel: str, transcript: str, chat: list[str], reason: str) -> str
             fallbacks="default",
             messages=[{"role": "user", "content": prompt}],
         )
+        measure.ai(resp)
     except anthropic.APIStatusError as e:
         log.warning("ИИ-заголовок: ошибка API %s", e.status_code)
         return None

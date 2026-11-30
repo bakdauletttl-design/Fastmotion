@@ -3,7 +3,7 @@
 import { File, Paths } from "expo-file-system";
 import { useEffect, useState } from "react";
 import { Platform } from "react-native";
-import { Clip, Style } from "./api";
+import { Clip, Style, Word } from "./api";
 
 export type Aspect = "9:16" | "16:9" | "1:1" | "4:5" | "3:4" | "4:3" | "5:4";
 /** Кусок клипа на ленте. Куски идут друг за другом. */
@@ -39,7 +39,8 @@ export type Project = {
   rotate: number; fit: "fill" | "fit"; keys: Key[]; denoise: boolean; fps: 30 | 60;
   layout: LayoutId; regions: { cam: Rect; game: Rect; chat: Rect };
   crop: { l: number; t: number; r: number; b: number }; // сколько срезано с каждого края видео, в долях
-  captions?: Record<string, { start: number; end: number; text: string }[]>; // исправленные субтитры по клипам
+  captions?: Record<string, { start: number; end: number; text: string }[]>; // старые проекты: исправленные фразы (без таймингов слов)
+  subs?: Record<string, Word[]>; // исправленные субтитры по клипам: каждое слово со своим временем (секунды клипа)
   exports: Export[];
 };
 
@@ -54,11 +55,21 @@ export function newProject(clips: { clip: Clip; start?: number; end?: number }[]
       const full = clip.source_duration ?? clip.duration;
       return { id: uid(), clip, start: start ?? 0, end: end ?? Math.min(full, maxLen) };
     }),
-    aspect: vertical ? "9:16" : "16:9", quality: 720, title: first.title ?? "", subtitles: true,
+    // монтаж начинается чистым: без заголовка и без субтитров, их включают сами
+    aspect: vertical ? "9:16" : "16:9", quality: 720, title: "", subtitles: false,
     style: { font: "classic" }, texts: [], layers: [], audios: [], fonts: [],
-    clipVolume: 1, zoom: 1, panX: 0, panY: 0, exports: [], ...DEFAULTS(),
+    // вебки нет, но лицо найдено: вертикальный кадр сразу сдвинут на лицо
+    clipVolume: 1, zoom: 1, panX: vertical && !first.cam ? facePan(first.face_x) : 0, panY: 0, exports: [], ...DEFAULTS(),
+    layout: vertical && first.cam ? "gaming" : "full", // есть вебка: сразу «камера сверху, игра снизу»
     regions: { ...REGIONS(), ...(first.cam ? { cam: first.cam } : null) }, // вебку сервер уже нашёл — окно сразу на лице
   };
+}
+
+/** Сдвиг вертикального кадра 9:16 внутри 16:9, чтобы лицо (доля ширины face_x) было по центру. */
+function facePan(fx?: number | null): number {
+  if (fx == null) return 0;
+  const r = (16 / 9) / (9 / 16), lim = (r - 1) / 2;
+  return Math.max(-1, Math.min(1, Math.max(-lim, Math.min(lim, r * (0.5 - fx)))));
 }
 
 export const REGIONS = () => ({ cam: { x: 0, y: 0, w: 0.3, h: 0.36 }, game: { x: 0.12, y: 0, w: 0.76, h: 1 }, chat: { x: 0.72, y: 0.15, w: 0.28, h: 0.7 } });
@@ -66,7 +77,22 @@ const DEFAULTS = () => ({ crop: { l: 0, t: 0, r: 0, b: 0 }, rotate: 0, fit: "fil
 /** Старые проекты без новых полей открываются как раньше. */
 export const fixProject = (p: Project): Project => ({
   ...DEFAULTS(), ...p, regions: { ...REGIONS(), ...(p.segs[0]?.clip.cam ? { cam: p.segs[0].clip.cam } : null), ...(p.regions ?? {}) },
+  subs: p.subs ?? legacySubs(p.captions),
 });
+
+/** Старые исправления фразами -> слова: время фразы делим поровну между её словами. */
+function legacySubs(caps: Project["captions"]): Project["subs"] {
+  if (!caps) return undefined;
+  const out: Record<string, Word[]> = {};
+  for (const [id, list] of Object.entries(caps)) {
+    out[id] = list.flatMap((ch) => {
+      const parts = ch.text.split(/\s+/).filter(Boolean);
+      const step = (ch.end - ch.start) / Math.max(parts.length, 1);
+      return parts.map((t, i) => [+(ch.start + i * step).toFixed(2), +(ch.start + (i + 1) * step).toFixed(2), t] as Word);
+    });
+  }
+  return out;
+}
 
 /** Мой шаблон: оформление, которое можно применить к любому клипу. */
 export type Preset = { id: string; name: string; aspect: Aspect; layout: LayoutId; regions: Project["regions"]; style: Style; subtitles: boolean };

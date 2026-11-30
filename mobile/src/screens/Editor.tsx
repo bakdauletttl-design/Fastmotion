@@ -12,7 +12,7 @@ import {
   ActivityIndicator, Alert, FlatList, Modal, PanResponder, Platform, Pressable, ScrollView, Share, Switch, Text, TextInput,
   useWindowDimensions, View,
 } from "react-native";
-import { api, Clip, Me, Style, withToken } from "../api";
+import { api, Clip, Me, Style, SubLang, SubStage, SubStatus, withToken, Word } from "../api";
 import { L } from "../i18n";
 import {
   Anim, Aspect, AudioTrack, CustomFont, fixProject, Key, Layer, LayoutId, newProject, Project, projects, presets, Rect, REGIONS, Seg, TextLayer, uid, usePresets,
@@ -106,24 +106,54 @@ function animFx(anim: Anim | undefined, since: number): any {
 }
 const qName = (q: number) => (q >= 1440 ? "2K" : `${q}p`);
 
-// Субтитры кусками по 3 слова: каждый кусок можно исправить
-type Chunk = { start: number; end: number; text: string };
-function toChunks(words: [number, number, string][]): Chunk[] {
+// Субтитры: фразы по 2–3 слова, длинная пауза (больше 0.6 с) начинает новую фразу.
+// Так же делит сервер (enhance.chunks), поэтому превью совпадает с готовым видео.
+type Chunk = { start: number; end: number; text: string; words: Word[]; i0: number }; // i0: номер первого слова в списке клипа
+function toChunks(words: Word[]): Chunk[] {
   const out: Chunk[] = [];
-  for (let i = 0; i < words.length; i += 3) {
-    const g = words.slice(i, i + 3);
-    out.push({ start: g[0][0], end: g[g.length - 1][1], text: g.map((w) => w[2]).join(" ") });
-  }
+  words.forEach((w, i) => {
+    const last = out[out.length - 1];
+    if (last && last.words.length < 3 && w[0] - last.end < 0.6) {
+      last.words.push(w);
+      last.end = w[1];
+      last.text += " " + w[2];
+    } else {
+      out.push({ start: w[0], end: w[1], text: w[2], words: [w], i0: i });
+    }
+  });
   return out;
 }
-function toWords(chunks: Chunk[]): [number, number, string][] {
-  const out: [number, number, string][] = [];
-  for (const ch of chunks) {
-    const parts = ch.text.split(/\s+/).filter(Boolean);
-    const step = (ch.end - ch.start) / Math.max(parts.length, 1);
-    parts.forEach((t, i) => out.push([+(ch.start + i * step).toFixed(2), +(ch.start + (i + 1) * step).toFixed(2), t]));
+const r2 = (t: number) => Math.round(t * 100) / 100;
+const LANG_NAME: Record<string, () => string> = {
+  ru: () => L("русский", "Russian", "орыс"), en: () => L("английский", "English", "ағылшын"), kk: () => L("казахский", "Kazakh", "қазақ"),
+};
+const SUB_LANGS = (): { id: SubLang; title: string }[] => [
+  { id: "auto", title: L("Авто", "Auto", "Авто") }, { id: "ru", title: "Русский" }, { id: "en", title: "English" }, { id: "kk", title: "Қазақша" },
+];
+type SubState = { status: SubStatus; stage?: SubStage; error?: string | null; lang?: string | null };
+/** Что показать человеку про субтитры клипа: честный статус, а не «включено, но пусто». */
+function subText(st: SubState, words: number): { text: string; tone: "ok" | "busy" | "warn" | "err" | "none" } {
+  switch (st.status) {
+    case "working":
+      return { tone: "busy", text: st.stage === "model" ? L("Загружаю модель распознавания… (первый раз до пары минут)", "Loading the speech model… (first time up to a couple of minutes)")
+        : st.stage === "audio" ? L("Достаю звук из клипа…", "Extracting audio…")
+        : st.stage === "queue" ? L("В очереди: распознаю другой клип…", "Queued: another clip is being recognized…")
+        : st.stage === "words" ? L("Генерация субтитров…", "Building captions…", "Субтитр жасалуда…")
+        : L("Распознавание речи…", "Recognizing speech…", "Сөзді тану…") };
+    case "ready":
+      return { tone: "ok", text: L(`Субтитры готовы · ${words} слов`, `Captions ready · ${words} words`, `Субтитр дайын · ${words} сөз`) +
+        (st.lang && LANG_NAME[st.lang] ? ` · ${LANG_NAME[st.lang]()}` : "") };
+    case "no_speech":
+      return { tone: "warn", text: L("Речь не обнаружена. Если в клипе говорят, выбери язык и попробуй ещё раз.",
+                                     "No speech found. If someone talks in the clip, pick the language and try again.", "Сөз табылмады") };
+    case "error":
+      return { tone: "err", text: L("Ошибка распознавания: ", "Recognition error: ", "Тану қатесі: ") + (st.error ?? "") };
+    case "off":
+    case "unavailable":
+      return { tone: "err", text: st.error ?? L("Распознавание речи выключено на сервере", "Speech recognition is off on the server") };
+    default:
+      return { tone: "none", text: L("Субтитров пока нет", "No captions yet", "Субтитр әлі жоқ") };
   }
-  return out;
 }
 
 /** Кадры клипа: из полоски-картинки или повтором обложки. */
@@ -585,12 +615,14 @@ function Preview({ player, camPlayer, proj, pos, tf, chunk, sample, sel, safe, e
   const [box, setBox] = useState({ w: 0, h: 0 });
   const ratio = ASPECTS.find((a) => a.id === proj.aspect)!.r;
   const h = Math.min(box.h, box.w / ratio), w = h * ratio;
-  const textOk = proj.aspect !== "16:9";
   const st = proj.style;
   const shown = chunk ?? sample;
-  const words = shown ? shown.text.split(/\s+/).filter(Boolean) : [];
-  const step = shown ? (shown.end - shown.start) / Math.max(words.length, 1) : 1;
-  const now = chunk ? Math.floor((pos - chunk.start) / step) : -1;
+  const words = shown ? shown.words.map((x) => x[2]) : [];
+  // слово, которое звучит сейчас: по настоящему времени каждого слова (chunk уже во времени ленты)
+  let now = -1;
+  if (chunk && st.highlight !== false) chunk.words.forEach((x, i) => { if (pos >= x[0]) now = i; });
+  // размер букв как на сервере: от узкой стороны кадра, одинаково в 9:16, 1:1 и 16:9
+  const capSize = Math.max(7, Math.min(w, h * 0.75) * 0.08 * (st.caption_size ?? 1));
   const live = useRef(proj);
   live.current = proj;
   const liveTf = useRef(tf);
@@ -710,7 +742,7 @@ function Preview({ player, camPlayer, proj, pos, tf, chunk, sample, sel, safe, e
             );
           })}
 
-          {!cropping && textOk && proj.title ? (
+          {!cropping && proj.title ? (
             <Movable x={st.title_x ?? 0.5} y={st.title_y ?? 0.13} w={w} h={h}
                      onMove={(x, y) => patch({ style: { ...live.current.style, title_x: x, title_y: y } })}>
               <Text style={{ fontFamily: fontFamily(proj, st.font), color: st.title_color ?? DEFAULT_COLORS.title, fontSize: base,
@@ -720,11 +752,11 @@ function Preview({ player, camPlayer, proj, pos, tf, chunk, sample, sel, safe, e
             </Movable>
           ) : null}
 
-          {!cropping && textOk && proj.subtitles && shown ? (
+          {!cropping && proj.subtitles && shown ? (
             <Movable x={st.caption_x ?? 0.5} y={st.caption_y ?? 0.75} w={w} h={h} faded={!chunk}
                      onMove={(x, y) => patch({ style: { ...live.current.style, caption_x: x, caption_y: y } })}>
               <View style={animFx(st.anim, capSince)}>
-                <Text style={{ fontFamily: fontFamily(proj, st.font), fontSize: base * 1.1, textAlign: "center", ...textFx(st.stroke, st.shadow) }}>
+                <Text style={{ fontFamily: fontFamily(proj, st.font), fontSize: capSize, textAlign: "center", ...textFx(st.stroke, st.shadow) }}>
                   {words.map((wd, i) => (
                     <Text key={i} style={{ color: i === now ? st.word_color ?? DEFAULT_COLORS.word : st.text_color ?? DEFAULT_COLORS.text }}>
                       {st.upper === false ? wd : wd.toUpperCase()}{i < words.length - 1 ? " " : ""}
@@ -838,6 +870,55 @@ const tools = (): [Tool, string, IconName][] => [
   ["font", L("Шрифт", "Font", "Қаріп"), "color-palette-outline"],
 ];
 
+/** Фраза субтитров: время (нажми — перемотка), текст, время каждого слова, удалить. */
+function PhraseRow({ ch, at, open, onToggle, onSeek, onText, onDelete, onShift, onShiftWord }: {
+  ch: Chunk; at: number; open: boolean; onToggle: () => void; onSeek: () => void; onText: (text: string) => void;
+  onDelete: () => void; onShift: (dt: number) => void; onShiftWord: (idx: number, dt: number) => void;
+}) {
+  const [text, setText] = useState(ch.text);
+  const saved = useRef(ch.text);
+  useEffect(() => { setText(ch.text); saved.current = ch.text; }, [ch.text]);
+  const commit = () => { if (text.trim() !== saved.current) { saved.current = text.trim(); onText(text); } };
+  const nudge = (label: string, onPress: () => void) => (
+    <Pressable hitSlop={6} onPress={onPress} style={{ paddingHorizontal: 10, height: 30, borderRadius: 8, backgroundColor: c.raised, justifyContent: "center" }}>
+      <P style={{ fontSize: 12 }}>{label}</P>
+    </Pressable>
+  );
+  return (
+    <View style={{ gap: 6, paddingVertical: 4 }}>
+      <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+        <Pressable onPress={onSeek} style={{ width: 46 }}><P dim style={{ fontSize: 12 }}>{clockMs(at)}</P></Pressable>
+        <TextInput style={[s.input, { flex: 1, minWidth: 0, height: 40 }]} value={text} maxLength={80} onChangeText={setText}
+                   onBlur={commit} onSubmitEditing={commit} returnKeyType="done" />
+        <Pressable hitSlop={6} onPress={onToggle} accessibilityLabel={L("Время слов", "Word timing")}>
+          <Icon name="time-outline" size={20} color={open ? c.accent : c.dim} />
+        </Pressable>
+        <Pressable hitSlop={6} onPress={onDelete} accessibilityLabel={L("Удалить фразу", "Delete phrase")}>
+          <Icon name="trash-outline" size={19} color={c.danger} />
+        </Pressable>
+      </View>
+      {open && (
+        <View style={{ gap: 6, paddingLeft: 52 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <P dim style={{ fontSize: 12, flex: 1 }}>{L("Вся фраза", "Whole phrase", "Бүкіл фраза")}</P>
+            {nudge(L("раньше", "earlier", "ертерек"), () => onShift(-0.1))}
+            {nudge(L("позже", "later", "кешірек"), () => onShift(0.1))}
+          </View>
+          {ch.words.map((w, i) => (
+            <View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <P numberOfLines={1} style={{ fontSize: 13, flex: 1 }}>{w[2]}</P>
+              <Pressable hitSlop={6} onPress={() => onShiftWord(ch.i0 + i, -0.1)}><Icon name="chevron-back" size={18} /></Pressable>
+              <P dim style={{ fontSize: 12, width: 54, textAlign: "center" }}>{w[0].toFixed(1)} {L("с", "s")}</P>
+              <Pressable hitSlop={6} onPress={() => onShiftWord(ch.i0 + i, 0.1)}><Icon name="chevron-forward" size={18} /></Pressable>
+            </View>
+          ))}
+          <P dim style={{ fontSize: 11 }}>{L("Стрелки двигают момент, когда слово появляется (по 0.1 с).", "Arrows move when the word appears (0.1 s steps).")}</P>
+        </View>
+      )}
+    </View>
+  );
+}
+
 /** Маленькая кнопка-иконка с подписью для панелей. */
 function IconBtn({ icon, label, onPress, on, off }: { icon: IconName; label: string; onPress: () => void; on?: boolean; off?: boolean }) {
   return (
@@ -866,6 +947,7 @@ export default function Editor({ clip, project, me, onClose }: { clip?: Clip; pr
   const [cropping, setCropping] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [presetName, setPresetName] = useState("");
+  const [openPhrase, setOpenPhrase] = useState<string | null>(null); // фраза субтитров, у которой открыто время слов
   const myPresets = usePresets();
   const [zoom, setZoomState] = useState(56);
   PX = zoom;
@@ -1026,23 +1108,122 @@ export default function Editor({ clip, project, me, onClose }: { clip?: Clip; pr
   const keyHere = proj.keys.find((k) => Math.abs(k.t - pos) < 0.15);
 
   // субтитры: куски по клипам, исправления хранятся в проекте
-  const chunksOf = (cl: Clip): Chunk[] => proj.captions?.[cl.id] ?? toChunks(cl.words ?? []);
+  // субтитры: слова клипа (с сервера) или исправленные в этом проекте
+  const wordsOf = (cl: Clip): Word[] => proj.subs?.[cl.id] ?? cl.words ?? [];
+  const chunksOf = (cl: Clip): Chunk[] => toChunks(wordsOf(cl));
   const captions = useMemo(() => lay.flatMap(({ sg, at }) =>
     chunksOf(sg.clip).filter((ch) => ch.end > sg.start && ch.start < sg.end)
       .map((ch) => ({ at: at + (Math.max(ch.start, sg.start) - sg.start) / sp(sg), len: (Math.min(ch.end, sg.end) - Math.max(ch.start, sg.start)) / sp(sg), ch }))),
-  [lay, proj.captions]);
+  [lay, proj.subs]);
   const here = locate(pos);
-  const chunk = chunksOf(here.sg.clip).find((ch) => here.local >= ch.start && here.local < ch.end) ?? null;
+  // фраза держится на экране ещё 0.25 с после последнего слова, как в готовом видео
+  const chunk = chunksOf(here.sg.clip).find((ch) => here.local >= ch.start && here.local < ch.end + 0.25) ?? null;
   const sample = captions[0]?.ch ?? null;
-  const chunkNow = chunk ? { ...chunk, start: pos - (here.local - chunk.start) / sp(here.sg), end: pos + (chunk.end - here.local) / sp(here.sg) } : null;
+  const toLine = (t: number) => pos + (t - here.local) / sp(here.sg); // секунда клипа -> секунда ленты
+  const chunkNow = chunk ? { ...chunk, start: toLine(chunk.start), end: toLine(chunk.end), words: chunk.words.map((x) => [toLine(x[0]), toLine(x[1]), x[2]] as Word) } : null;
+
+  // статус субтитров каждого клипа проекта: none | working | ready | no_speech | error
+  const clipIds = useMemo(() => [...new Set(proj.segs.map((sg) => sg.clip.id))], [proj.segs]);
+  const [subSt, setSubSt] = useState<Record<string, SubState>>({});
+  const [subLang, setSubLang] = useState<SubLang>("auto");
+  const clipById = (id: string) => proj.segs.find((sg) => sg.clip.id === id)?.clip;
+  const subOf = (id: string): SubState => {
+    if (subSt[id]) return subSt[id];
+    const cl = clipById(id);
+    const st = (cl?.sub_status ?? (cl?.words?.length ? "ready" : "none")) as SubStatus;
+    return { status: st === "working" ? "none" : st, error: cl?.sub_error, lang: cl?.sub_lang };
+  };
+  const subBusy = clipIds.some((id) => subOf(id).status === "working");
+  const subWords = clipIds.reduce((a, id) => a + wordsOf(clipById(id)!).length, 0);
+
+  /** Новые слова с сервера: кладём в клип внутри проекта, ручные правки этого клипа сбрасываем. */
+  function applyServerWords(id: string, words: Word[], st: SubState) {
+    setProj((x) => {
+      const subs = { ...(x.subs ?? {}) };
+      delete subs[id];
+      // появились слова — сразу показываем их в видео (монтаж начинается без субтитров)
+      return { ...x, subs, subtitles: x.subtitles || words.length > 0,
+               segs: x.segs.map((sg) => (sg.clip.id === id ? { ...sg, clip: { ...sg.clip, words, sub_status: st.status, sub_lang: st.lang ?? null } } : sg)) };
+    });
+    setDirty(true);
+  }
+
+  /** «Сгенерировать субтитры»: распознавание идёт на сервере, здесь показываем, что именно происходит. */
+  async function generateSubs(ids: string[] = clipIds, lang: SubLang = subLang) {
+    for (const id of ids) {
+      setSubSt((m) => ({ ...m, [id]: { status: "working", stage: "speech" } }));
+      try {
+        const r = await api.makeSubtitles(id, lang);
+        setSubSt((m) => ({ ...m, [id]: { status: r.sub_status, stage: r.sub_stage, error: r.sub_error, lang: r.sub_lang } }));
+        if (r.sub_status !== "working") applyServerWords(id, r.words, { status: r.sub_status, lang: r.sub_lang });
+      } catch (e: any) {
+        setSubSt((m) => ({ ...m, [id]: { status: "error", error: String(e?.message ?? e) } }));
+      }
+    }
+  }
+  // пока идёт распознавание, раз в 1.5 с спрашиваем сервер, что готово
+  useEffect(() => {
+    if (!subBusy) return;
+    const t = setInterval(() => {
+      clipIds.filter((id) => subOf(id).status === "working").forEach((id) => {
+        api.subtitles(id).then((r) => {
+          const st: SubState = { status: r.sub_status, stage: r.sub_stage, error: r.sub_error, lang: r.sub_lang };
+          setSubSt((m) => ({ ...m, [id]: st }));
+          if (r.sub_status !== "working") {
+            applyServerWords(id, r.words, st);
+            if (r.sub_status === "ready") say(L(`Субтитры готовы: ${r.words.length} слов`, `Captions ready: ${r.words.length} words`));
+          }
+        }).catch(() => null);
+      });
+    }, 1500);
+    return () => clearInterval(t);
+  }, [subBusy, clipIds.join(","), subSt]);
+  /** Субтитров у клипа ещё не было (старый клип или распознавание не запускалось): запускаем сами. */
+  function autoSubs() {
+    const missing = clipIds.filter((id) => subOf(id).status === "none" && !wordsOf(clipById(id)!).length);
+    if (missing.length) generateSubs(missing, subLang);
+  }
+
+  // правка субтитров: слова клипа целиком, время каждого слова — секунды клипа
+  const setWords = (id: string, words: Word[]) => update({ subs: { ...(proj.subs ?? {}), [id]: words } });
+  function editPhrase(cl: Clip, ch: Chunk, text: string) {
+    const all = wordsOf(cl);
+    const parts = text.split(/\s+/).filter(Boolean).map((t) => t.slice(0, 40));
+    let repl: Word[];
+    if (parts.length === ch.words.length) repl = ch.words.map((w, i) => [w[0], w[1], parts[i]] as Word);
+    else {
+      const step = (ch.end - ch.start) / Math.max(parts.length, 1);
+      repl = parts.map((t, i) => [r2(ch.start + i * step), r2(ch.start + (i + 1) * step), t] as Word);
+    }
+    setWords(cl.id, [...all.slice(0, ch.i0), ...repl, ...all.slice(ch.i0 + ch.words.length)]);
+  }
+  function deletePhrase(cl: Clip, ch: Chunk) {
+    const all = wordsOf(cl);
+    setWords(cl.id, [...all.slice(0, ch.i0), ...all.slice(ch.i0 + ch.words.length)]);
+    say(L("Фраза удалена", "Phrase deleted", "Фраза өшірілді"));
+  }
+  /** Сдвиг начала слова (или всей фразы) на dt секунд: соседей не перепрыгивает. */
+  function shiftWord(cl: Clip, idx: number, dt: number) {
+    const all = wordsOf(cl).map((w) => [...w] as Word);
+    const w = all[idx];
+    const lo = idx > 0 ? all[idx - 1][0] + 0.05 : 0;
+    w[0] = r2(clamp(w[0] + dt, lo, w[1] - 0.05));
+    if (idx > 0 && all[idx - 1][1] > w[0]) all[idx - 1][1] = w[0];
+    setWords(cl.id, all);
+  }
+  function shiftPhrase(cl: Clip, ch: Chunk, dt: number) {
+    const all = wordsOf(cl).map((w) => [...w] as Word);
+    const lo = ch.i0 > 0 ? all[ch.i0 - 1][1] : 0;
+    const hi = ch.i0 + ch.words.length < all.length ? all[ch.i0 + ch.words.length][0] : fullOf(cl);
+    const d = clamp(dt, lo - ch.start, hi - ch.end);
+    for (let i = ch.i0; i < ch.i0 + ch.words.length; i++) all[i] = [r2(all[i][0] + d), r2(all[i][1] + d), all[i][2]];
+    setWords(cl.id, all);
+  }
 
   // --- действия ---
   function pickTool(t: Tool) {
     pause();
-    if (proj.aspect === "16:9" && (t === "title" || t === "captions")) {
-      say(L("В 16:9 нет заголовка и субтитров. Открой «Формат» и выбери 9:16.", "No title or captions in 16:9. Open Format and pick 9:16."));
-      return;
-    }
+    if (t === "captions" && tool !== "captions") autoSubs();
     setTool(tool === t ? null : t);
   }
 
@@ -1185,8 +1366,14 @@ export default function Editor({ clip, project, me, onClose }: { clip?: Clip; pr
     const kind = proj.segs[0].clip.kind;
     const id = kind === "audio" ? "fire" : kind === "chat" || kind === "viewers" ? "hype" : proj.layout === "podcast" ? "podcast" : "classic";
     const pr = CAPTION_PRESETS().find((x) => x.id === id)!;
-    update({ subtitles: true, aspect: proj.aspect === "16:9" ? "9:16" : proj.aspect, style: { ...proj.style, ...pr.style, caption_preset: id } });
-    say(L(`Субтитры включены, стиль «${pr.name}»`, `Captions on, style “${pr.name}”`));
+    update({ subtitles: true, style: { ...proj.style, ...pr.style, caption_preset: id } });
+    // стиль — это полдела: если слов ещё нет, запускаем распознавание речи и показываем статус в «Субтитрах»
+    const missing = clipIds.filter((x) => !wordsOf(clipById(x)!).length && subOf(x).status !== "working");
+    if (missing.length) {
+      generateSubs(missing, subLang);
+      setTool("captions");
+      say(L(`Стиль «${pr.name}». Распознаю речь…`, `Style “${pr.name}”. Recognizing speech…`));
+    } else say(L(`Субтитры включены, стиль «${pr.name}»`, `Captions on, style “${pr.name}”`));
   }
 
   async function addLayers(from: "gallery" | "files") {
@@ -1269,6 +1456,12 @@ export default function Editor({ clip, project, me, onClose }: { clip?: Clip; pr
     if (total > maxLen + 0.05) {
       return say(L(`На твоём тарифе ролик до ${maxLen} сек, сейчас ${total.toFixed(1)}. Обрежь лишнее.`, `Your plan allows up to ${maxLen} s, now ${total.toFixed(1)}. Trim it.`));
     }
+    if (proj.subtitles && subBusy) {
+      return say(L("Подожди пару секунд: субтитры ещё создаются", "Wait a moment: captions are still being made"));
+    }
+    if (proj.subtitles && !subWords) {
+      say(L("В видео не будет субтитров: в клипе нет распознанной речи. Открой «Субтитры».", "The video will have no captions: no recognized speech. Open Captions."));
+    }
     setBusy("export");
     const st = proj.style;
     const extra = {
@@ -1282,11 +1475,11 @@ export default function Editor({ clip, project, me, onClose }: { clip?: Clip; pr
       let video: string;
       if (proj.segs.length === 1) {
         const sg = proj.segs[0];
-        const words = proj.captions?.[sg.clip.id] ? toWords(proj.captions[sg.clip.id]) : null;
+        const words = wordsOf(sg.clip); // слова этого клипа, с правками; сервер берёт нужный кусок сам
         video = (await api.edit(sg.clip.id, { start: sg.start, end: sg.end, speed: sp(sg), vertical: proj.aspect === "9:16", subtitles: proj.subtitles,
                                               title: proj.title, ...st, ...extra, words } as any)).video;
       } else {
-        video = (await api.highlights(proj.segs.map((sg) => ({ clip: sg.clip.id, start: sg.start, end: sg.end, speed: sp(sg) })) as any, proj.aspect === "9:16",
+        video = (await api.highlights(proj.segs.map((sg) => ({ clip: sg.clip.id, start: sg.start, end: sg.end, speed: sp(sg), words: wordsOf(sg.clip) })) as any, proj.aspect === "9:16",
                                       proj.subtitles, proj.title, { ...st, ...extra } as any)).video;
       }
       const next = { ...proj, exports: [{ video, at: Date.now() / 1000, quality: extra.quality, aspect: proj.aspect }, ...proj.exports].slice(0, 5) };
@@ -1463,9 +1656,33 @@ export default function Editor({ clip, project, me, onClose }: { clip?: Clip; pr
         );
       case "captions": {
         const st = proj.style;
+        const states = clipIds.map((id) => ({ id, ss: subOf(id), n: wordsOf(clipById(id)!).length }));
+        const failed = states.some(({ ss }) => ss.status === "error" || ss.status === "no_speech");
         return (
           <View style={{ gap: 10 }}>
-            {sw(L("Субтитры по словам", "Word-by-word captions", "Сөзбе-сөз субтитр"), proj.subtitles, (subtitles) => update({ subtitles }))}
+            {states.map(({ id, ss, n }, k) => {
+              const t = subText(ss, n);
+              return (
+                <View key={id} testID="sub-status" style={{ flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: c.raised, borderRadius: 10, padding: 10 }}>
+                  {t.tone === "busy" ? <ActivityIndicator color={c.fg} />
+                    : <Icon name={t.tone === "ok" ? "checkmark-circle" : t.tone === "warn" ? "volume-mute-outline" : t.tone === "err" ? "alert-circle" : "chatbox-outline"}
+                            size={20} color={t.tone === "err" ? c.danger : c.fg} />}
+                  <P style={{ flex: 1, fontSize: 13 }}>{states.length > 1 ? `${L("Клип", "Clip", "Клип")} ${k + 1}: ` : ""}{t.text}</P>
+                </View>
+              );
+            })}
+            {head(L("Язык речи", "Speech language", "Сөйлеу тілі"))}
+            <Chips items={SUB_LANGS()} value={subLang} onChange={(v) => setSubLang(v as SubLang)} />
+            <Button icon={failed ? "refresh" : "sparkles-outline"} busy={subBusy}
+                    title={subBusy ? L("Идёт распознавание…", "Recognizing…", "Тану жүріп жатыр…")
+                      : failed ? L("Повторить попытку", "Try again", "Қайталау")
+                      : subWords ? L("Пересоздать субтитры (правки сбросятся)", "Recreate captions (edits will be lost)", "Субтитрді қайта жасау")
+                      : L("Сгенерировать субтитры", "Generate captions", "Субтитр жасау")}
+                    onPress={() => generateSubs(clipIds, subLang)} />
+            {sw(L("Показывать субтитры в видео", "Show captions in the video", "Видеода субтитр көрсету"), proj.subtitles, (subtitles) => {
+              update({ subtitles });
+              if (subtitles) autoSubs();
+            })}
             {head(L("Готовые стили", "Ready styles", "Дайын стильдер"))}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {CAPTION_PRESETS().map((pr) => {
@@ -1483,22 +1700,45 @@ export default function Editor({ clip, project, me, onClose }: { clip?: Clip; pr
                 );
               })}
             </ScrollView>
+            {head(L("Шрифт и цвет", "Font and color", "Қаріп пен түс"))}
+            <Chips items={[...fontChoices(), ...proj.fonts.map((f) => ({ id: f.id, title: f.name }))]} value={st.font ?? "classic"}
+                   onChange={(font) => setStyle({ ...st, font })} />
+            <Row label={L("Размер букв", "Text size", "Әріп өлшемі")}>
+              <Stepper value={st.caption_size ?? 1} min={0.6} max={1.6} step={0.1} fmt={(v) => `${Math.round(v * 100)}%`}
+                       onChange={(caption_size) => setStyle({ ...st, caption_size: r2(caption_size) })} />
+            </Row>
+            <ColorRow label={L("Цвет субтитров", "Caption color", "Субтитр түсі")} value={st.text_color} fallback={DEFAULT_COLORS.text}
+                      onPick={(col) => setStyle({ ...st, text_color: col })} />
+            <ColorRow label={L("Цвет слова, которое звучит", "Color of the spoken word", "Айтылып жатқан сөз түсі")} value={st.word_color} fallback={DEFAULT_COLORS.word}
+                      onPick={(col) => setStyle({ ...st, word_color: col })} />
+            {sw(L("Подсвечивать слово, которое звучит", "Highlight the spoken word", "Айтылып жатқан сөзді бөлектеу"), st.highlight !== false, (highlight) => setStyle({ ...st, highlight }))}
             {sw(L("Обводка", "Outline", "Жиек"), !!st.stroke, (stroke) => setStyle({ ...st, stroke }))}
             {sw(L("Заглавные буквы", "Uppercase", "Бас әріптер"), st.upper !== false, (upper) => setStyle({ ...st, upper }))}
             <Chips items={ANIMS()} value={st.anim ?? "none"} onChange={(anim) => setStyle({ ...st, anim: anim as Anim })} />
-            {head(L("Исправить текст", "Fix the text", "Мәтінді түзету"))}
-            {proj.subtitles && (captions.length ? lay.map(({ sg, at }) => {
-              const list = chunksOf(sg.clip);
-              return list.map((ch, i) => (ch.end > sg.start && ch.start < sg.end) ? (
-                <View key={`${sg.id}${i}`} style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-                  <Pressable onPress={() => seek(at + Math.max(ch.start - sg.start, 0) / sp(sg))} style={{ width: 44 }}>
-                    <P dim style={{ fontSize: 12 }}>{clockMs(at + Math.max(ch.start - sg.start, 0) / sp(sg))}</P>
-                  </Pressable>
-                  <TextInput style={[s.input, { flex: 1, minWidth: 0, height: 40 }]} value={ch.text} maxLength={60}
-                             onChangeText={(text) => update({ captions: { ...(proj.captions ?? {}), [sg.clip.id]: list.map((x, j) => (j === i ? { ...x, text } : x)) } })} />
-                </View>
-              ) : null);
-            }) : <P dim style={{ fontSize: 13 }}>{L("В этом куске стример ничего не говорит.", "Nothing is said in this part.")}</P>)}
+            <View style={[s.row, { gap: 8 }]}>
+              <P dim style={{ fontSize: 12, flex: 1 }}>{L("Двигай субтитры пальцем прямо на видео.", "Drag the captions right on the video.", "Субтитрді видеода саусақпен жылжыт.")}</P>
+              {st.caption_x != null || st.caption_y != null ? (
+                <Pressable hitSlop={6} onPress={() => setStyle({ ...st, caption_x: undefined, caption_y: undefined })}>
+                  <P style={{ fontSize: 12, textDecorationLine: "underline" }}>{L("Вернуть на место", "Reset position", "Орнына қайтару")}</P>
+                </Pressable>
+              ) : null}
+            </View>
+            {head(L("Текст и время", "Text and timing", "Мәтін мен уақыт"))}
+            {captions.length ? lay.map(({ sg, at }) => chunksOf(sg.clip).filter((ch) => ch.end > sg.start && ch.start < sg.end).map((ch) => {
+              const key = `${sg.id}:${ch.i0}`;
+              return (
+                <PhraseRow key={key} ch={ch} at={at + Math.max(ch.start - sg.start, 0) / sp(sg)} open={openPhrase === key}
+                           onToggle={() => setOpenPhrase((x) => (x === key ? null : key))}
+                           onSeek={() => seek(at + Math.max(ch.start - sg.start, 0) / sp(sg))}
+                           onText={(text) => editPhrase(sg.clip, ch, text)} onDelete={() => deletePhrase(sg.clip, ch)}
+                           onShift={(dt) => shiftPhrase(sg.clip, ch, dt)} onShiftWord={(i, dt) => shiftWord(sg.clip, i, dt)} />
+              );
+            })) : (
+              <P dim style={{ fontSize: 13 }}>
+                {subBusy ? L("Текст появится здесь, когда речь распознается.", "The text will appear here once speech is recognized.")
+                  : L("Текста пока нет. Нажми «Сгенерировать субтитры».", "No text yet. Tap Generate captions.")}
+              </P>
+            )}
           </View>
         );
       }
@@ -1858,7 +2098,7 @@ export default function Editor({ clip, project, me, onClose }: { clip?: Clip; pr
         <View style={{ borderTopWidth: 1, borderTopColor: c.line, paddingBottom: Platform.OS === "web" ? 6 : 24 }}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 6 }}>
             {tools().map(([id, name, icon]) => {
-              const off = proj.aspect === "16:9" && (id === "title" || id === "captions");
+              const off = false;
               return (
                 <Pressable key={id} onPress={() => pickTool(id)} style={{ width: 66, height: 64, alignItems: "center", justifyContent: "center", gap: 5, opacity: off ? 0.4 : 1 }}>
                   <Icon name={icon} size={23} color={id === "ai" ? c.accent : c.fg} />

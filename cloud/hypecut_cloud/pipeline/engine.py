@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .. import enhance
+from .. import enhance, measure
 from ..db import DB
 from ..plans import Plan, long_video_plan
 from . import analysis, media
@@ -71,6 +71,10 @@ class Engine:
         plan = long_video_plan(self.db.plan_of(user))
         work = self.clips_dir / "sources" / sid
         work.mkdir(parents=True, exist_ok=True)
+        # отчёт замеров: обработка = всё время работы над видео, включая скачивание
+        measure.start(sid, src["kind"], src["platform"] or src["kind"], src["title"] or (src["ref"] or "")[:80])
+        measure.CURRENT.set(sid)
+        t_run = time.time()
         try:
             self._run(src, user, plan, work)
         except SourceError as e:
@@ -78,6 +82,9 @@ class Engine:
         except Exception:
             log.exception("Видео %s не обработано", sid)
             self.db.set_source(sid, status="failed", error="Не получилось обработать видео, попробуй ещё раз", finished=time.time())
+        finally:
+            measure.work(sid, time.time() - t_run)
+            measure.finish(sid)
 
     def _run(self, src, user, plan: Plan, work: Path) -> None:
         sid, uid = src["id"], src["user_id"]
@@ -90,6 +97,7 @@ class Engine:
         got = CONNECTORS[src["kind"]].fetch(src["ref"], work, ctx)
         # 2. Media Processing: длина, качество, громкость
         duration, height = media.probe(got.path)
+        measure.set_media(sid, duration)
         if duration <= 0:
             raise SourceError("Не получилось прочитать видео")
         left = self.db.hours_left(uid, plan)
@@ -138,8 +146,9 @@ class Engine:
                              words=json.dumps(rel, ensure_ascii=False), height=min(height or 1080, plan.height),
                              source_id=sid, highlight_id=hid, scenario=sc.id, score=h.score, status="pending",
                              speaker=h.speaker, quote=h.quote, emotion=h.emotion, signals=json.dumps(h.signals, ensure_ascii=False),
-                             stream_at=h.start)
+                             stream_at=h.start, sub_status="ready" if rel else None)
             self.db.add_delivery(clip_id, uid, sid, sent=False)
+            measure.moment(sid, clip_id, kind="ai", score=h.score, reason=h.reason, title=h.title, at=h.start)
             self.on_clip(clip_id, uid)
             made += 1
         self.db.spend_hours(uid, plan, duration / 3600, made)

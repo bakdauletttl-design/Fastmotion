@@ -5,6 +5,8 @@ import asyncio
 import hashlib
 import json
 import math
+import logging
+import os
 import re
 import time
 from contextvars import ContextVar
@@ -18,7 +20,7 @@ from pathlib import Path
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, enhance, variants
+from . import auth, enhance, measure, measure_web, speech, variants
 from .config import Config
 from .db import DB, normalize_channel
 from .pipeline import meetings
@@ -27,6 +29,8 @@ from .pipeline.scenarios import SCENARIOS
 from .plans import PLANS, addon, long_video_plan, plan_from_product, pricing_public
 from .sources import PLATFORMS, from_key
 from .twitch import POPULAR, Twitch
+
+log = logging.getLogger(__name__)
 
 
 class GoogleIn(BaseModel):
@@ -129,15 +133,30 @@ class Style(BaseModel):
     text_color: str | None = None  # цвет субтитров #RRGGBB
     word_color: str | None = None  # цвет слова, которое звучит сейчас
     title_color: str | None = None # цвет заголовка
+    # субтитры: где стоят (доли кадра, центр текста), размер букв, заглавные, подсветка текущего слова
+    caption_x: float | None = Field(None, ge=0, le=1, allow_inf_nan=False)
+    caption_y: float | None = Field(None, ge=0, le=1, allow_inf_nan=False)
+    caption_size: float | None = Field(None, ge=0.5, le=2, allow_inf_nan=False)
+    upper: bool | None = None
+    highlight: bool | None = None
+    stroke: bool | None = None
+    shadow: bool | None = None
 
     def colors(self) -> dict:
         return {"text": self.text_color, "word": self.word_color, "title": self.title_color}
+
+    def cap(self) -> dict:
+        """Вид субтитров для enhance.write_ass. Пустые поля: как было по умолчанию."""
+        out = {"x": self.caption_x, "y": self.caption_y, "size": self.caption_size, "upper": self.upper,
+               "highlight": self.highlight, "outline": self.stroke, "shadow": self.shadow}
+        return {k: v for k, v in out.items() if v is not None}
 
 
 class EditIn(Style):
     start: float = 0               # секунда начала внутри клипа
     end: float | None = None       # секунда конца (None: до конца)
     vertical: bool = True          # 9:16: вебка сверху, игра снизу
+    aspect: str | None = None      # без vertical: 16:9 (целиком), 1:1, 4:5, 3:4, 4:3, 5:4
     subtitles: bool = True
     title: str | None = None       # None: заголовок клипа, "": без заголовка
     words: list[tuple[float, float, str]] | None = None  # исправленные субтитры (секунды исходного клипа)
@@ -147,11 +166,17 @@ class PartIn(BaseModel):
     clip: str
     start: float = 0
     end: float | None = None
+    words: list[tuple[float, float, str]] | None = None  # исправленные субтитры этого куска (секунды исходного клипа)
+
+
+class SubtitlesIn(BaseModel):
+    language: str = "auto"         # auto | ru | en | kk
 
 
 class HighlightIn(Style):
     parts: list[PartIn]
     vertical: bool = True
+    aspect: str | None = None
     subtitles: bool = True
     title: str | None = None
     transition: str = "none"       # none | fade | slide | zoom | wipe | flash
@@ -175,6 +200,10 @@ class SourceIn(BaseModel):
 
 class ReviewIn(BaseModel):
     status: str                    # approved | rejected | pending
+    reason: str | None = None      # почему отклонил: boring | ai_error | wrong_part | bad_audio | length
+
+
+REJECT_REASONS = {"boring", "ai_error", "wrong_part", "bad_audio", "length"}
 
 
 class PlanIn(BaseModel):
@@ -206,7 +235,7 @@ class ChannelIn(BaseModel):
 def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None,
                status: Callable[[str], dict] | None = None, twitch: Twitch | None = None,
                live: Callable[[str], object] | None = None, telegram=None,
-               on_source: Callable[[], None] = lambda: None) -> FastAPI:
+               on_source: Callable[[], None] = lambda: None, speed=None) -> FastAPI:
     """live(key) отдаёт воркер канала (запись эфира), telegram: клиент бота для отправки клипов."""
     app = FastAPI(title="HypeCut Cloud", version="0.1")
 
@@ -310,12 +339,41 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
 
     def channels_of(uid: int) -> list[dict]:
         out = []
+        paused = db.paused(uid)
+        user = db.user(uid)
+        plan = db.plan_of(user) if user else None
+        no_hours = bool(plan and plan.hours is not None and (db.hours_left(uid, plan) or 0) <= 0)
         for k in db.follows(uid):
             st = status(k) if status else {"live": False, "clips_recent": db.clips_since(k, time.time() - 12 * 3600)}
             sid = st.pop("stream_id", None)
             # сколько клипов этого эфира уже пришло человеку: лимит тарифа считается за стрим
             st["my_clips_stream"] = db.received_in_stream(uid, sid) if sid else 0
+            st["paused"] = k in paused
+            # почему не пишем: экран показывает это вместо загадочного «не в эфире»
+            if k in paused:
+                st["rec"], st["rec_text"] = "paused", "На паузе: ты нажал «Стоп». Часы не тратятся"
+            elif no_hours:
+                st["rec"], st["rec_text"] = "no_hours", "Часы обработки закончились: запись остановлена"
+            elif plan is None:
+                st["rec"], st["rec_text"] = "no_plan", "Нужен тариф, чтобы HypeCut писал эфир"
             out.append({**from_key(k).public(), **st})
+        # эфир, зрители, название и игра с Twitch (без ключей); запись у нас может начаться на 10-30 секунд позже
+        names = [x["name"] for x in out if x["platform"] == "twitch"]
+        info = twitch.public_info(names) if names and hasattr(twitch, "public_info") else {}
+        for x in out:
+            x["recording"] = bool(x.get("live")) and not x["paused"]  # мы уже пишем эфир и ищем моменты
+            i = info.get(x["name"].lower()) if x["platform"] == "twitch" else None
+            if not i:
+                continue
+            if i.get("avatar"):
+                x["avatar"] = i["avatar"]
+            if i.get("display"):
+                x["display"] = i["display"]
+            x["exists"] = i.get("exists", True)
+            x["on_air"] = bool(i.get("live"))           # стример в эфире по данным Twitch
+            x["live"] = bool(x.get("live")) or x["on_air"]
+            if i.get("live"):
+                x.update(viewers=i.get("viewers"), live_since=i.get("live_since"), title=i.get("title"), game=i.get("game"))
         return with_avatars(out)
 
     @app.get("/platforms")
@@ -333,9 +391,62 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     def popular():
         return with_avatars([{**from_key(f"{p}:{n}").public()} for p, n in POPULAR])
 
+    @app.get("/stats/speed")
+    def speed_stats(user=Depends(current_user)):
+        """Замеры скорости для теста: от момента до клипа, рендер, субтитры, работа на час эфира."""
+        return speed.summary() if speed else {"clips": 0}
+
     @app.get("/health")
     def health():
         return {"ok": True, "time": time.time()}
+
+    @app.get("/diag", include_in_schema=False)
+    def diag():
+        """Только в тестовом режиме на своём ПК: что с записью каналов и конец лога. Текст можно скопировать и прислать."""
+        if not cfg.dev_login:
+            raise HTTPException(404)
+        import shutil
+        import subprocess
+        out = ["HypeCut: диагностика (сервер 0.9 · 30.11)", time.strftime("%Y-%m-%d %H:%M:%S"), ""]
+        for tool in ("ffmpeg", "streamlink", "yt-dlp"):
+            import sys
+            path = shutil.which(tool) or shutil.which(tool, path=str(Path(sys.executable).parent))
+            ver = ""
+            if path:
+                try:
+                    ver = subprocess.run([path, "-version" if tool == "ffmpeg" else "--version"], capture_output=True,
+                                         text=True, timeout=10).stdout.splitlines()[0]
+                except Exception as e:  # noqa: BLE001
+                    ver = f"не запускается: {e}"
+            out.append(f"{tool}: {ver or 'НЕ НАЙДЕН'}")
+        try:
+            import cv2
+            out.append(f"поиск лица (opencv): {cv2.__version__}")
+        except Exception:  # noqa: BLE001
+            out.append("поиск лица (opencv): НЕ УСТАНОВЛЕН, вебка не найдётся")
+        sp = speech.status()
+        out.append("субтитры (распознавание речи): " + (
+            "ВЫКЛЮЧЕНЫ (HYPECUT_SUBTITLES=0)" if not sp["enabled"] else
+            "НЕ УСТАНОВЛЕНО (нет faster-whisper)" if not sp["installed"] else
+            f"модель {sp['model']}, " + ("загружена" if sp["loaded"] else "ещё не загружалась") +
+            (f", на диске: {sp['local_model']}" if sp["local_model"] else ", на диске нет: скачается при первом клипе") +
+            (f" | ОШИБКА: {sp['error']}" if sp["error"] else "")))
+        out.append(f"MAX_STREAMS: {cfg.max_streams}")
+        out.append("")
+        out.append("Каналы, которые нужно писать (есть тариф и часы, не на паузе):")
+        wanted = [ch for ch, _ in db.wanted_channels()]
+        for ch in wanted:
+            st = status(ch) if status else {}
+            out.append(f"  {ch}: {st.get('rec', '?')} | {st.get('rec_text', '')} | live={st.get('live')}")
+        if not wanted:
+            out.append("  нет: проверь тариф (Профиль), часы и что канал не на «Стоп»")
+        out.append("")
+        out.append("Конец лога (data/hypecut-log.txt):")
+        f = cfg.data_dir / "hypecut-log.txt"
+        if f.exists():
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()[-150:]
+            out += [re.sub(r"(token|secret|key)=\S+", r"\1=***", x, flags=re.I) for x in lines]
+        return Response("\n".join(out), media_type="text/plain; charset=utf-8")
 
     static = Path(__file__).parent / "static"
 
@@ -405,6 +516,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     def rate(clip_id: str, body: RateIn, user=Depends(current_user)):
         if not db.rate(clip_id, user["id"], body.value):
             raise HTTPException(404, "Клип не найден")
+        measure.mark(clip_id, None if body.value == 0 else body.value > 0)  # Хайп / Не хайп = хороший / плохой
         return {"ok": True}
 
     @app.post("/push/token")
@@ -454,6 +566,14 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         on_change()
         return channels_of(user["id"])
 
+    @app.post("/channels/{key}/pause")
+    def pause_channel(key: str, body: FavIn, user=Depends(current_user)):
+        """«Стоп» / «Продолжить»: пока канал на паузе, HypeCut его не пишет, клипы не шлёт и часы не тратит."""
+        if not db.set_paused(user["id"], key, body.on):
+            raise HTTPException(404, "Канал не найден")
+        on_change()
+        return channels_of(user["id"])
+
     @app.delete("/channels/{key}")
     def remove_channel(key: str, user=Depends(current_user)):
         db.unfollow(user["id"], key)
@@ -463,6 +583,25 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     # ---------- клипы ----------
     PLATFORM_TITLE = {"file": "Видео", "youtube": "YouTube", "vimeo": "Vimeo", "link": "Ссылка", "zoom": "Zoom",
                       "meet": "Google Meet", "teams": "Microsoft Teams"}
+
+    sub_jobs: dict[str, asyncio.Task] = {}  # клипы, в которых прямо сейчас идёт распознавание речи
+    sub_stage: dict[str, str] = {}  # что именно сейчас делается: model | audio | speech | words
+
+    def subs_info(c) -> dict:
+        """Статус субтитров клипа для приложения: none | working | ready | no_speech | error | off | unavailable.
+        Старые клипы без статуса: есть слова — ready, нет — none (можно сгенерировать)."""
+        keys = c.keys()
+        st = c["sub_status"] if "sub_status" in keys else None
+        words = c["words"] not in (None, "", "[]")
+        if st == "working" and c["id"] not in sub_jobs:
+            st = None  # сервер перезапускался посреди распознавания
+        if st in (None, "ready", "error", "off", "unavailable") and words:
+            st = "ready"  # слова есть (в том числе исправленные вручную) — показываем их
+        st = st or "none"
+        err = c["sub_error"] if "sub_error" in keys else None
+        msg = err if st == "error" else (speech.MESSAGES.get(st) if st != "none" else None)
+        return {"sub_status": st, "sub_lang": c["sub_lang"] if "sub_lang" in keys else None, "sub_error": msg,
+                **({"sub_stage": sub_stage.get(c["id"], "speech")} if st == "working" else {})}
 
     def clip_dict(c, plan, rated: dict[str, int], favs: set[str] = frozenset()) -> dict:
         base = f"{media_base()}/clips/{c['id']}"
@@ -474,13 +613,27 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         else:
             src = from_key(c["channel"])
             name, platform, ptitle, skind = src.name.lstrip("@"), src.platform, src.title, None
-        extra = {k: c[k] for k in ("status", "score", "speaker", "quote", "emotion", "stream_at", "scenario", "source_id") if k in keys}
+        extra = {k: c[k] for k in ("status", "score", "speaker", "quote", "emotion", "stream_at", "scenario", "source_id", "viewer_clips") if k in keys}
         extra["signals"] = json.loads(c["signals"]) if "signals" in keys and c["signals"] else []
         extra["source_kind"] = skind
+        info = None
+        if "cam" in keys and c["cam"]:
+            try:
+                info = json.loads(c["cam"])
+            except ValueError:
+                info = None
+        if isinstance(info, dict):
+            extra["cam"] = info.get("cam")
+            extra["face_x"] = info.get("face_x")
+            extra["face_y"] = info.get("face_y")
+        title = c["title"]
+        if title and re.fullmatch(r"\s*звук \+[\d.]+ dB\s*", title):
+            title = "Громкий момент"
         return {**extra, "id": c["id"], "channel": name, "platform": platform,
-                "platform_title": ptitle, "channel_key": c["channel"], "reason": c["reason"], "kind": c["kind"],
-                "title": c["title"], "rating": rated.get(c["id"], 0), "fav": c["id"] in favs,
+                "platform_title": ptitle, "channel_key": c["channel"], "reason": enhance.human_reason(c["reason"]), "kind": c["kind"],
+                "title": title, "rating": rated.get(c["id"], 0), "fav": c["id"] in favs,
                 "words": json.loads(c["words"] or "[]"),
+                **subs_info(c),
                 "created": c["created"], "duration": variants.duration_for(c, plan.long_clips),
                 "source_duration": c["duration"],
                 "moment": variants.moment_for(c, plan.long_clips),
@@ -502,6 +655,56 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         if not db.set_fav(clip_id, user["id"], body.on):
             raise HTTPException(404, "Клип не найден")
         return {"ok": True}
+
+    # субтитры: объявлены раньше /clips/{clip_id}/{kind}, иначе тот маршрут перехватит «subtitles»
+    async def run_subtitles(clip_id: str, language: str | None) -> None:
+        c = db.clip(clip_id)
+        src = cfg.clips_dir / c["file"]
+        try:
+            res = await asyncio.to_thread(speech.transcribe, src, language, 0.0, None,
+                                          lambda name: sub_stage.__setitem__(clip_id, name))
+        except Exception as e:  # noqa: BLE001 — статус должен смениться в любом случае
+            log.exception("Субтитры: распознавание %s упало", clip_id)
+            res = speech.Result("error", error=f"Ошибка распознавания: {type(e).__name__}: {e}")
+        fields = {"sub_status": res.status, "sub_lang": res.language, "sub_error": res.error}
+        if res.status in ("ready", "no_speech"):
+            fields["words"] = json.dumps([[w.start, w.end, w.text] for w in res.words], ensure_ascii=False)
+            fields["transcript"] = " ".join(w.text for w in res.words) or None
+        db.set_clip(clip_id, **fields)
+        log.info("Субтитры %s: %s, язык %s, слов %d, %.1f с%s", clip_id, res.status, res.language, len(res.words),
+                 res.seconds, f" ({res.error})" if res.error else "")
+
+    def subtitles_dict(clip_id: str) -> dict:
+        c = db.clip(clip_id)
+        return {"id": clip_id, **subs_info(c), "words": json.loads(c["words"] or "[]"), "engine": speech.status()}
+
+    @app.get("/subtitles/engine")
+    def subtitles_engine(user=Depends(current_user)):
+        """Готово ли распознавание речи на этом сервере: установлено, какая модель, последняя ошибка."""
+        return speech.status()
+
+    @app.get("/clips/{clip_id}/subtitles")
+    def clip_subtitles(clip_id: str, user=Depends(current_user)):
+        my_clip(clip_id, user)
+        return subtitles_dict(clip_id)
+
+    @app.post("/clips/{clip_id}/subtitles")
+    async def make_subtitles(clip_id: str, body: SubtitlesIn, user=Depends(current_user)):
+        """Сгенерировать (или пересоздать) субтитры клипа: распознавание речи идёт в фоне,
+        приложение спрашивает статус через GET каждые пару секунд."""
+        c = my_clip(clip_id, user)
+        if not (cfg.clips_dir / c["file"]).exists():
+            raise HTTPException(404, "Файл уже удалён с сервера, он есть в Telegram")
+        lang = body.language if body.language in speech.LANGS else None
+        if body.language not in ("auto", "", *speech.LANGS):
+            raise HTTPException(400, "Язык субтитров: auto, ru, en или kk")
+        job = sub_jobs.get(clip_id)
+        if job is None or job.done():
+            db.set_clip(clip_id, sub_status="working", sub_error=None)
+            task = asyncio.create_task(run_subtitles(clip_id, lang))
+            sub_jobs[clip_id] = task
+            task.add_done_callback(lambda _t, k=clip_id: (sub_jobs.pop(k, None), sub_stage.pop(k, None)))
+        return subtitles_dict(clip_id)
 
     @app.get("/clips/{clip_id}/{kind}")
     def clip_file(clip_id: str, kind: str, user=Depends(current_user)):
@@ -713,7 +916,8 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         return out
 
     async def render(c, user, start: float, end: float | None, vertical: bool, subtitles: bool,
-                     title: str | None, font: str = "classic", words: list | None = None, colors: dict | None = None):
+                     title: str | None, font: str = "classic", words: list | None = None, colors: dict | None = None,
+                     aspect: str | None = None, cap: dict | None = None):
         """Смонтированная версия куска клипа. Одинаковые настройки не монтируются второй раз."""
         plan = db.plan_of(user) or PLANS["trial"]
         full = c["duration"] or 0
@@ -726,21 +930,25 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         font = font if font in enhance.FONTS else "classic"
         words = [list(w) for w in words] if words is not None else json.loads(c["words"] or "[]")
         h = variants.want_for(plan, c).height
+        aspect = None if vertical or aspect not in enhance.ASPECTS or aspect == "16:9" else aspect
         key = json.dumps([round(start, 1), round(end, 1), vertical, subtitles, title, h, font,
-                          words if subtitles else None, colors], ensure_ascii=False)
+                          words if subtitles else None, colors] + ([aspect] if aspect else []) +
+                         ([cap] if cap and subtitles else []), ensure_ascii=False)
         eid = hashlib.sha1(key.encode()).hexdigest()[:10]
         out = cfg.clips_dir / f"{c['id']}.vE{eid}.mp4"
         if not out.exists():
             src = cfg.clips_dir / c["file"]
             if not src.exists():
                 raise HTTPException(404, "Файл уже удалён с сервера, он есть в Telegram")
+            ws = [enhance.Word(float(a), float(b), str(t)[:40]) for a, b, t in words] if subtitles else None
             if vertical:
-                ws = [enhance.Word(float(a), float(b), str(t)[:40]) for a, b, t in words] if subtitles else None
                 moment = c["moment"] - start if c["moment"] is not None and start <= c["moment"] <= end else None
                 done = await asyncio.to_thread(enhance.make_vertical, src, out, ws, h, start, end - start,
-                                               title, moment, font, True, colors)
+                                               title, moment, font, True, colors, cap)
             else:
-                done = await asyncio.to_thread(enhance.make_horizontal, src, out, h, start, end - start)
+                # 16:9 и другие форматы тоже с субтитрами и заголовком (раньше были только в 9:16)
+                done = await asyncio.to_thread(enhance.make_horizontal, src, out, h, start, end - start, aspect,
+                                               ws, title, font, colors, cap)
             if done is None:
                 raise HTTPException(500, "Не получилось смонтировать клип")
         return eid, out, round(end - start, 1)
@@ -750,7 +958,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         """Быстрый монтаж: обрезка, вертикаль (вебка сверху, игра снизу), субтитры, заголовок."""
         c = my_clip(clip_id, user)
         eid, base, dur = await render(c, user, body.start, body.end, body.vertical, body.subtitles, body.title,
-                                      body.font, body.words, body.colors())
+                                      body.font, body.words, body.colors(), body.aspect, body.cap())
         extra = hashlib.sha1(f"{body.music}|{body.music_volume:.2f}|{body.overlay}|{body.overlay_pos}".encode()).hexdigest()[:4]
         if body.music or body.overlay:
             eid = (eid[:6] + extra)
@@ -768,7 +976,8 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         for i, part in enumerate(body.parts):
             c = my_clip(part.clip, user)
             _, path, dur = await render(c, user, part.start, part.end, body.vertical, body.subtitles,
-                                        body.title if i == 0 else "", body.font, None, body.colors())
+                                        body.title if i == 0 else "", body.font, part.words, body.colors(), body.aspect,
+                                        body.cap())
             files.append(path)
             total += dur
         hid = hashlib.sha1(f"{user['id']}|{[str(f.name) for f in files]}|{body.transition}|{body.music}|"
@@ -841,9 +1050,27 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     @app.post("/clips/{clip_id}/review")
     def review(clip_id: str, body: ReviewIn, user=Depends(current_user)):
         """Очередь утверждения: принять или отклонить найденный момент."""
-        if body.status not in ("approved", "rejected", "pending") or not db.review(user["id"], clip_id, body.status):
+        if body.reason is not None and body.reason not in REJECT_REASONS:
+            raise HTTPException(400, "Неизвестная причина")
+        if body.status not in ("approved", "rejected", "pending") or \
+                not db.review(user["id"], clip_id, body.status, body.reason):
             raise HTTPException(404, "Клип не найден")
+        measure.mark(clip_id, {"approved": True, "rejected": False}.get(body.status))  # Принять / Отклонить
         return {"ok": True}
+
+    @app.get("/stats/acceptance")
+    def acceptance(days: int = 30, user=Depends(current_user)):
+        """Сколько найденных ИИ моментов человек принял: главная метрика качества."""
+        return db.acceptance(user["id"], time.time() - max(1, min(days, 365)) * 86400)
+
+    @app.get("/discover/live")
+    def discover_live(game: str | None = None, lang: str | None = None, user=Depends(current_user)):
+        """«Сейчас в эфире»: эфиры Twitch, которые прямо сейчас смотрит больше всего людей."""
+        if not hasattr(twitch, "top_live"):
+            return []
+        mine = {from_key(k).name.lower() for k in db.follows(user["id"]) if k.startswith("twitch:")}
+        rows = twitch.top_live(game=game, lang=lang)
+        return [{**r, "added": r["name"].lower() in mine} for r in rows]
 
     # ---------- длинные видео: файл, ссылка, встреча, мероприятие ----------
     def source_dict(r) -> dict:
@@ -1074,6 +1301,24 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         if not cfg.admin_token or (x_admin_token or token) != cfg.admin_token:
             raise HTTPException(401)
         return [dict(r) for r in db.optouts()]
+
+    # Веб-версия приложения для теста на своём ПК: папка со сборкой `npx expo export -p web` (EXPO_PUBLIC_DEMO=0).
+    # Открывается по адресу http://<адрес ПК>:8080 — с компьютера или с телефона в той же Wi-Fi сети.
+    # Подключается последней, поэтому все адреса API выше работают как раньше.
+    measure_web.mount(app, cfg)  # страница замеров /measure
+    webapp = os.environ.get("HYPECUT_WEBAPP")
+    if webapp and (Path(webapp) / "index.html").exists():
+        from fastapi.staticfiles import StaticFiles
+
+        class WebApp(StaticFiles):
+            """Страница приложения не кешируется: после обновления архива браузер сразу берёт новую версию."""
+            async def get_response(self, path, scope):
+                r = await super().get_response(path, scope)
+                if not path.startswith("_expo/") and not path.startswith("assets/"):
+                    r.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+                return r
+
+        app.mount("/", WebApp(directory=webapp, html=True), name="webapp")
 
     return app
 

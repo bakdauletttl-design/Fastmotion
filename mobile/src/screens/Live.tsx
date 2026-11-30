@@ -1,10 +1,10 @@
 // Эфир прямо в приложении: смотришь стрим и жмёшь «Клип», когда случилось что-то яркое
 import { useVideoPlayer, VideoView } from "expo-video";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Alert, Linking, Modal, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Linking, Modal, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { api, Channel, Clip, LiveInfo, Me } from "../api";
 import { L } from "../i18n";
-import { Button, c, Chips, P, s } from "../ui";
+import { Button, c, Chips, Frame, Icon, P, s } from "../ui";
 import Editor from "./Editor";
 
 function Stream({ url }: { url: string }) {
@@ -18,16 +18,23 @@ function Stream({ url }: { url: string }) {
   );
 }
 
+/** Плеер самого Twitch: в браузере на ПК наш поток (HLS) Chrome не играет, а этот играет всегда, если стример в эфире. */
+export function TwitchEmbed({ name, muted }: { name: string; muted?: boolean }) {
+  const host = typeof window !== "undefined" ? window.location.hostname : "localhost";
+  const src = `https://player.twitch.tv/?channel=${encodeURIComponent(name)}&parent=${encodeURIComponent(host)}&muted=${muted ? "true" : "false"}&autoplay=true`;
+  return React.createElement("iframe", { src, allowFullScreen: true, allow: "autoplay; fullscreen",
+                                         style: { border: 0, width: "100%", height: "100%" } });
+}
+
 // кнопка живёт рядом с плеером: ей нужно знать, насколько плеер отстаёт от эфира
 let cutHandler: ((behind: number) => void) | null = null;
 function CutButton({ player }: { player: { currentOffsetFromLive: number | null } }) {
   return (
     <Pressable onPress={() => cutHandler?.(player.currentOffsetFromLive ?? 0)}
-               style={({ pressed }) => ({ position: "absolute", right: 14, bottom: 14, width: 84, height: 84, borderRadius: 42,
-                                          backgroundColor: c.accent, alignItems: "center", justifyContent: "center",
-                                          opacity: pressed ? 0.7 : 1, shadowColor: c.accent, shadowOpacity: 0.6, shadowRadius: 16 })}>
-      <Text style={{ fontSize: 26 }}>✂️</Text>
-      <Text style={{ color: c.onAccent, fontWeight: "900", fontSize: 13 }}>{L("КЛИП", "CLIP")}</Text>
+               style={({ pressed }) => ({ position: "absolute", right: 12, bottom: 12, width: 64, height: 64, borderRadius: 32,
+                                          backgroundColor: c.fg, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.7 : 1 })}>
+      <Icon name="cut-outline" size={22} color={c.bg} />
+      <Text style={{ color: c.bg, fontWeight: "700", fontSize: 11 }}>{L("КЛИП", "CLIP")}</Text>
     </Pressable>
   );
 }
@@ -38,6 +45,13 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
   const [cutting, setCutting] = useState(false);
   const [made, setMade] = useState<Clip[]>([]);
   const [edit, setEdit] = useState<Clip | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(true); // «Стоп» у плеера: выключить видео, не закрывая экран
+  const web = Platform.OS === "web";
+  const embed = web && channel.platform === "twitch";
+  const win = useWindowDimensions();
+  // эфир не больше трети экрана по высоте: на ноутбуке видны и видео, и кнопки
+  const vw = Math.min(win.width - 40, Math.round(Math.max(150, win.height * 0.35) * 16 / 9));
   const name = channel.display ?? channel.name.replace(/^@/, "");
 
   useEffect(() => {
@@ -47,12 +61,13 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
   cutHandler = async (behind: number) => {
     if (cutting) return;
     setCutting(true);
+    setErr(null);
     try {
       const clip = await api.cut(channel.key, Number(seconds), behind);
       setMade((m) => [clip, ...m]);
       setEdit(clip); // сразу в монтаж: обрезать, вертикаль, субтитры
     } catch (e: any) {
-      Alert.alert(L("Клип не получился", "Clip failed"), String(e?.message ?? e));
+      setErr(String(e?.message ?? e));
     } finally {
       setCutting(false);
     }
@@ -61,21 +76,37 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
   const lengths = [15, 30, 60, 90, 120].filter((x) => !info || x <= info.max_seconds);
 
   return (
-    <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: 60, paddingHorizontal: 20, paddingBottom: 32 }}>
+    <View style={{ flex: 1, backgroundColor: c.bg }}><Frame max={680}>
+    <View style={{ flex: 1, paddingTop: web ? 16 : 60, paddingHorizontal: 20, paddingBottom: 32 }}>
       <View style={[s.row, { marginBottom: 12 }]}>
         <View style={{ flex: 1 }}>
-          <P style={{ fontWeight: "800", fontSize: 20 }} numberOfLines={1}>{name}</P>
-          <P style={{ color: c.danger, fontSize: 12, fontWeight: "800" }}>● LIVE · {channel.platform_title}</P>
+          <P style={{ fontWeight: "600", fontSize: 20 }} numberOfLines={1}>{name}</P>
+          <P style={{ color: channel.live ? c.danger : c.dim, fontSize: 12 }}>{channel.live ? "● LIVE · " : ""}{channel.platform_title}</P>
         </View>
         <Button title={L("Закрыть", "Close")} kind="text" onPress={onClose} />
       </View>
 
-      <View style={{ aspectRatio: 16 / 9, borderRadius: 20, overflow: "hidden", backgroundColor: c.card, justifyContent: "center" }}>
-        {!info ? <ActivityIndicator color={c.accent} />
+      <View style={{ width: vw, alignSelf: "center", aspectRatio: 16 / 9, borderRadius: 12, overflow: "hidden", backgroundColor: "#000", justifyContent: "center" }}>
+        {!info ? <ActivityIndicator color={c.dim} />
+          : !playing ? (
+            <Pressable onPress={() => setPlaying(true)} style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
+              <Icon name="play" size={34} color={c.fg} />
+              <P dim>{L("Видео выключено", "Video stopped", "Видео өшірілді")}</P>
+            </Pressable>
+          )
+          : embed && (channel.on_air || channel.live || info.live) ? (
+            <>
+              <TwitchEmbed name={channel.name.replace(/^@/, "")} />
+              {info.live && <CutButton player={{ currentOffsetFromLive: 0 }} />}
+            </>
+          )
           : info.playlist ? <Stream url={info.playlist} />
           : (
-            <View style={{ padding: 16, gap: 10 }}>
-              <P>{L("Стример сейчас не в эфире или запись ещё не началась.", "The streamer is offline or recording has not started yet.")}</P>
+            <View style={{ padding: 18, gap: 12 }}>
+              <P>{channel.on_air || channel.live
+                ? L("Стример в эфире, но HypeCut ещё не пишет его.", "The streamer is live, but HypeCut is not recording yet.")
+                : L("Стример сейчас не в эфире.", "The streamer is offline.")}</P>
+              {channel.rec_text ? <P dim style={{ fontSize: 13 }}>{channel.rec_text}</P> : null}
               <Button kind="outline" title={L("Открыть канал", "Open channel")} onPress={() => Linking.openURL(info.url)} />
             </View>
           )}
@@ -88,11 +119,27 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
         )}
       </View>
 
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12 }}>
+        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: info?.live ? c.danger : c.dim }} />
+        <P dim style={{ fontSize: 13, flex: 1 }}>
+          {info?.live ? L("HypeCut пишет эфир: кнопка КЛИП вырежет последние секунды", "HypeCut is recording: CLIP cuts the last seconds")
+                      : channel.rec_text ?? L("HypeCut пока не пишет этот эфир", "HypeCut is not recording this stream yet")}
+        </P>
+      </View>
+      {err && <P style={{ color: c.danger, fontSize: 13, marginTop: 8 }}>{err}</P>}
+      {embed && playing && (
+        <Pressable onPress={() => Linking.openURL(info?.url ?? `https://twitch.tv/${channel.name.replace(/^@/, "")}`)} style={{ marginTop: 8 }}>
+          <P dim style={{ fontSize: 13, textDecorationLine: "underline" }}>
+            {L("Видео не показывается? Открыть эфир на Twitch", "Video not showing? Open the stream on Twitch", "Видео көрінбей ме? Twitch-те ашу")}
+          </P>
+        </Pressable>
+      )}
+
       <View style={{ gap: 10, marginTop: 16 }}>
-        <P dim style={{ fontSize: 13 }}>{L("Сколько секунд до нажатия взять в клип", "How many seconds before the tap to keep")}</P>
+        <P dim style={{ fontSize: 13 }}>{L("Длина клипа", "Clip length", "Клип ұзындығы")}</P>
         <Chips items={lengths.map((x) => ({ id: String(x), title: `${x} ${L("сек", "s")}` }))} value={seconds} onChange={setSeconds} />
         <P dim style={{ fontSize: 12 }}>
-          {L("Жми ✂️ КЛИП, когда случилось что-то яркое. Автоклипы при этом тоже продолжают приходить.",
+          {L("Случилось что-то яркое? Жми КЛИП: HypeCut вырежет последние секунды эфира.",
              "Tap ✂️ CLIP when something great happens. Auto clips keep coming too.")}
         </P>
       </View>
@@ -103,7 +150,7 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
           {made.map((x) => (
             <Pressable key={x.id} onPress={() => setEdit(x)} style={[s.row, { paddingVertical: 6 }]}>
               <P numberOfLines={1} style={{ flex: 1 }}>{x.title ?? name}</P>
-              <P style={{ color: c.accent, fontWeight: "700" }}>{L("Монтаж", "Edit")} ›</P>
+              <P dim style={{ fontWeight: "600" }}>{L("Монтаж", "Edit")} ›</P>
             </Pressable>
           ))}
         </View>
@@ -113,5 +160,6 @@ export default function Live({ channel, me, onClose }: { channel: Channel; me: M
         {edit && <Editor clip={edit} me={me} onClose={() => setEdit(null)} />}
       </Modal>
     </View>
+    </Frame></View>
   );
 }

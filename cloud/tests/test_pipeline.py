@@ -161,6 +161,14 @@ def test_upload_to_clips_in_queue(app, monkeypatch):
     assert client.get(f"/clips/{best['id']}/video", headers=h).status_code == 200
     assert client.post(f"/clips/{best['id']}/review", json={"status": "approved"}, headers=h).json()["ok"]
     assert db.clip(best["id"])["status"] == "approved"
+    others = [c for c in clips if c["id"] != best["id"]]
+    if others:
+        assert client.post(f"/clips/{others[0]['id']}/review", json={"status": "rejected", "reason": "nope"}, headers=h).status_code == 400
+        assert client.post(f"/clips/{others[0]['id']}/review", json={"status": "rejected", "reason": "boring"}, headers=h).json()["ok"]
+    acc = client.get("/stats/acceptance", headers=h).json()
+    assert acc["approved"] == 1 and acc["found"] == len(clips)
+    if others:
+        assert acc["rejected"] == 1 and acc["reasons"] == {"boring": 1} and acc["rate"] == 0.5
     uid = db.q("SELECT id FROM users")[0]["id"]
     assert db.hours(uid)["hours_used"] > 0 and db.hours(uid)["ai_clips_used"] == src["clips"]
     assert not (cfg.clips_dir / "uploads" / f"u{uid}_{up}.mp4").exists()  # исходник удалён после нарезки

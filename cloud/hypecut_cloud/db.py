@@ -101,6 +101,15 @@ CREATE TABLE IF NOT EXISTS push_tokens (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reviews (
+    clip_id TEXT NOT NULL,           -- без внешнего ключа: история решений переживёт удаление файлов клипа
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,            -- approved | rejected
+    reason TEXT,                     -- почему отклонил: boring | ai_error | wrong_part | bad_audio | length
+    channel TEXT, kind TEXT, score INTEGER,
+    created REAL NOT NULL,
+    PRIMARY KEY (clip_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS ratings (
     clip_id TEXT NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -221,15 +230,18 @@ class DB:
     def _migrate(self) -> None:
         """Добавляет новые колонки в старую базу, чтобы обновление сервера не теряло данные."""
         types = {"trim_start": "REAL DEFAULT 0", "trim_end": "REAL DEFAULT 0", "height": "INTEGER",
-                 "fav": "INTEGER DEFAULT 0", "score": "INTEGER", "stream_at": "REAL",
+                 "fav": "INTEGER DEFAULT 0", "score": "INTEGER", "stream_at": "REAL", "viewer_clips": "INTEGER", "paused": "INTEGER DEFAULT 0",
                  "clip_before": "REAL", "clip_after": "REAL"}
+        # субтитры: статус распознавания речи (ready | no_speech | working | error | off | unavailable), язык, ошибка
+        types.update({"sub_status": "TEXT", "sub_lang": "TEXT", "sub_error": "TEXT"})
         for table, cols in (("clips", ("title", "transcript", "words", "height", "trim_start", "trim_end",
                                        # клипы из длинных видео: откуда и почему AI выбрал момент
                                        "source_id", "highlight_id", "scenario", "score", "status", "speaker",
-                                       "quote", "emotion", "signals", "stream_at", "cam")),
+                                       "quote", "emotion", "signals", "stream_at", "cam", "viewer_clips",
+                                       "sub_status", "sub_lang", "sub_error")),
                             ("users", ("lang", "clip_before", "clip_after")), ("deliveries", ("fav",)),
                             # запас клипа по кнопке «Клип»: секунды до и после нажатия (у канала своя настройка)
-                            ("follows", ("clip_before", "clip_after"))):
+                            ("follows", ("paused", "clip_before", "clip_after"))):
             have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             for col in cols:
                 if col not in have:
@@ -425,17 +437,31 @@ class DB:
         return len(self.follows(uid)) < before
 
     def followers(self, channel: str) -> list[sqlite3.Row]:
-        return self.q("SELECT u.* FROM users u JOIN follows f ON f.user_id=u.id WHERE f.channel=?", (channel,))
+        """Кто сейчас ждёт клипы с канала. Кто нажал «Стоп», не считается: ему не пишем, не шлём и часы не тратим."""
+        return self.q("SELECT u.* FROM users u JOIN follows f ON f.user_id=u.id WHERE f.channel=? AND COALESCE(f.paused, 0)=0",
+                      (channel,))
+
+    def set_paused(self, uid: int, channel: str, on: bool) -> bool:
+        if channel not in self.follows(uid):
+            return False
+        self.x("UPDATE follows SET paused=? WHERE user_id=? AND channel=?", (1 if on else 0, uid, channel))
+        return True
+
+    def paused(self, uid: int) -> set[str]:
+        return {r["channel"] for r in self.q("SELECT channel FROM follows WHERE user_id=? AND paused=1", (uid,))}
 
     def wanted_channels(self, now: float | None = None) -> list[tuple[str, bool]]:
-        """Каналы, которые нужно записывать: (канал, есть ли подписчик Pro). Только у кого действует тариф."""
+        """Каналы, которые нужно записывать: (канал, есть ли подписчик Pro). Только у кого действует тариф.
+        Telegram не обязателен: клипы приходят и в приложение."""
         now = now or time.time()
         result: dict[str, bool] = {}
         for r in self.q("SELECT f.channel, u.* FROM follows f JOIN users u ON u.id=f.user_id "
-                        "WHERE f.channel NOT IN (SELECT channel FROM blocked_channels)"):
+                        "WHERE COALESCE(f.paused, 0)=0 AND f.channel NOT IN (SELECT channel FROM blocked_channels)"):
             plan = effective_plan(r["plan"], r["plan_until"], r["trial_until"], now)
-            if plan is None or r["telegram_chat_id"] is None:
+            if plan is None:
                 continue
+            if plan.hours is not None and (self.hours_left(r["id"], plan, now) or 0) <= 0:
+                continue  # часы обработки закончились: этому человеку эфир больше не пишем
             result[r["channel"]] = result.get(r["channel"], False) or plan.priority
         # сначала каналы с Pro-подписчиками, потом по числу подписчиков
         counts = {r["channel"]: r["n"] for r in self.q("SELECT channel, COUNT(*) n FROM follows GROUP BY channel")}
@@ -536,11 +562,37 @@ class DB:
     def add_highlight(self, **h) -> None:
         self.x(f"INSERT INTO highlights ({','.join(h)}) VALUES ({','.join('?' * len(h))})", tuple(h.values()))
 
-    def review(self, uid: int, clip_id: str, status: str) -> bool:
+    def review(self, uid: int, clip_id: str, status: str, reason: str | None = None) -> bool:
         if not self.has_clip(uid, clip_id):
             return False
         self.x("UPDATE clips SET status=? WHERE id=?", (status, clip_id))
+        if status == "pending":
+            self.x("DELETE FROM reviews WHERE clip_id=? AND user_id=?", (clip_id, uid))
+        else:
+            c = self.clip(clip_id)
+            # решения и причины отказа копятся для обучения ИИ под вкус каждого автора
+            self.x("INSERT OR REPLACE INTO reviews VALUES (?,?,?,?,?,?,?,?)",
+                   (clip_id, uid, status, reason if status == "rejected" else None,
+                    c["channel"] if c else None, c["kind"] if c else None,
+                    c["score"] if c and "score" in c.keys() else None, time.time()))
         return True
+
+    def acceptance(self, uid: int, since: float = 0.0) -> dict:
+        """Главная метрика: какую долю найденных ИИ моментов человек принимает.
+        Свои клипы (кнопка «Клип») не считаются: их выбрал не ИИ."""
+        rows = self.q("SELECT c.channel, COALESCE(c.status, 'approved') st, COUNT(*) n FROM deliveries d "
+                      "JOIN clips c ON c.id=d.clip_id WHERE d.user_id=? AND c.kind!='user' AND d.created>=? "
+                      "GROUP BY c.channel, st", (uid, since))
+        def pack(rs):
+            n = {k: sum(r["n"] for r in rs if r["st"] == k) for k in ("approved", "rejected", "pending")}
+            decided = n["approved"] + n["rejected"]
+            return {**n, "found": sum(n.values()), "rate": round(n["approved"] / decided, 3) if decided else None}
+        reasons = {r["reason"]: r["n"] for r in self.q(
+            "SELECT reason, COUNT(*) n FROM reviews WHERE user_id=? AND action='rejected' AND reason IS NOT NULL "
+            "AND created>=? GROUP BY reason", (uid, since))}
+        chans = sorted({r["channel"] for r in rows})
+        return {**pack(rows), "reasons": reasons,
+                "channels": {ch: pack([r for r in rows if r["channel"] == ch]) for ch in chans}}
 
     # ---------- часы обработки ----------
     @staticmethod

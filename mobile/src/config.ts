@@ -1,5 +1,7 @@
 // Адрес сервера и ключи. Задаются в файле .env (см. .env.example) или прямо здесь.
-export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:8080";
+// Веб-версия, которую отдаёт сам сервер (адрес пустой): ходим на тот же адрес, с которого открыта страница.
+const webOrigin = typeof window !== "undefined" && window.location?.origin?.startsWith("http") ? window.location.origin : "";
+export const API_URL = process.env.EXPO_PUBLIC_API_URL || webOrigin || "http://localhost:8080";
 export const GOOGLE_WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ?? "";
 export const GOOGLE_IOS_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ?? "";
 export const REVENUECAT_IOS_KEY = process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY ?? "";
