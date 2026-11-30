@@ -15,6 +15,8 @@ from pathlib import Path
 
 from hypecut.paths import FFMPEG
 
+from . import measure
+
 log = logging.getLogger(__name__)
 
 ACCENT_ASS = "&H009DE52E"  # #2EE59D в формате ASS (BGR)
@@ -536,6 +538,7 @@ def ai_title(channel: str, transcript: str, chat: list[str], reason: str) -> str
             fallbacks="default",
             messages=[{"role": "user", "content": prompt}],
         )
+        measure.ai(resp)
     except anthropic.APIStatusError as e:
         log.warning("ИИ-заголовок: ошибка API %s", e.status_code)
         return None

@@ -16,7 +16,7 @@ from hypecut.chat import chat_messages
 from hypecut.clipper import build_clip, make_thumbnail, mean_volume
 from hypecut.detector import AudioPeakDetector, ChatSpikeDetector, Trigger
 
-from . import enhance, variants
+from . import enhance, measure, variants
 from .config import Config
 from .db import DB, is_en
 from .plans import can_receive
@@ -176,6 +176,20 @@ class ChannelWorker:
     def stream_id(self) -> str:
         return f"{self.channel}_{int(self.recorder.started_at or 0)}"
 
+    def _measure_live(self) -> str:
+        """Отчёт замеров на каждый эфир: начинается с первого куска записи, заканчивается вместе с эфиром."""
+        sid = self.stream_id
+        if getattr(self, "_msid", None) != sid:
+            self.measure_end()
+            self._msid = sid
+            measure.start(sid, "live", self.channel, self.source.name.lstrip("@"))
+        return sid
+
+    def measure_end(self) -> None:
+        if getattr(self, "_msid", None):
+            measure.finish(self._msid)
+            self._msid = None
+
     def start(self) -> None:
         self.recorder.on_segment(self._on_segment)
         self._tasks = [asyncio.create_task(self.recorder.run())]
@@ -190,6 +204,7 @@ class ChannelWorker:
         for t in [*self._tasks, *self._pending]:
             t.cancel()
         await asyncio.gather(*self._tasks, *self._pending, return_exceptions=True)
+        self.measure_end()
         log.info("Перестал следить за %s", self.channel)
 
     async def _chat_loop(self) -> None:
@@ -234,7 +249,11 @@ class ChannelWorker:
                 await self.dispatcher.announce_live(self.channel)
             except Exception:
                 log.exception("Не удалось сообщить об эфире %s", self.channel)
+        msid = self._measure_live()
+        measure.media(msid, seg.duration)
+        t0 = time.time()
         level = await mean_volume(seg.path)
+        measure.work(msid, time.time() - t0)
         if level is None:
             return
         trig = self.audio.add_level(level, at=seg.end - seg.duration / 2)
@@ -287,6 +306,9 @@ class ChannelWorker:
         wait = end - time.time() + cfg.segment_seconds + 1
         if wait > 0:
             await asyncio.sleep(wait)
+        msid = getattr(self, "_msid", None)
+        measure.CURRENT.set(msid)  # токены нейросети для заголовка попадут в отчёт этого эфира
+        t_work = time.time()
         segments = self.recorder.segments_between(start, end)
         if not segments:
             return None
@@ -325,6 +347,9 @@ class ChannelWorker:
                          words=json.dumps([[w.start, w.end, w.text] for w in words], ensure_ascii=False),
                          height=height, trim_start=trim_start, trim_end=trim_end)
         count = await self.dispatcher.deliver(clip_id, only=only_user)
+        measure.work(msid, time.time() - t_work)
+        measure.moment(msid, clip_id, kind=trig.kind, score=round(float(trig.score or 0), 1), reason=trig.reason,
+                       title=title, at=real_start - (self.recorder.started_at or real_start))
         log.info("Клип %s (%sp) разослан %d подписчикам", clip_id, height, count)
         return clip_id
 
@@ -368,6 +393,12 @@ class Manager:
                 w.start()
                 self.workers[ch] = w
 
+    def measure_tick(self) -> None:
+        """Эфир кончился: отчёт замеров этого эфира готов."""
+        for w in self.workers.values():
+            if getattr(w, "_msid", None) and not w.recorder.live:
+                w.measure_end()
+
     def cleanup(self) -> int:
         """Удаляет файлы старых клипов: в Telegram они уже есть, место на сервере не бесконечное."""
         removed = 0
@@ -394,6 +425,7 @@ class Manager:
             while True:
                 try:
                     await self.reconcile()
+                    self.measure_tick()
                     if time.time() - last_cleanup > 3600:
                         self.cleanup()
                         last_cleanup = time.time()

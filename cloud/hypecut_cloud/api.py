@@ -18,7 +18,7 @@ from pathlib import Path
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, enhance, variants
+from . import auth, enhance, measure, measure_web, variants
 from .config import Config
 from .db import DB, normalize_channel
 from .pipeline import meetings
@@ -405,6 +405,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
     def rate(clip_id: str, body: RateIn, user=Depends(current_user)):
         if not db.rate(clip_id, user["id"], body.value):
             raise HTTPException(404, "Клип не найден")
+        measure.mark(clip_id, None if body.value == 0 else body.value > 0)  # Хайп / Не хайп = хороший / плохой
         return {"ok": True}
 
     @app.post("/push/token")
@@ -843,6 +844,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
         """Очередь утверждения: принять или отклонить найденный момент."""
         if body.status not in ("approved", "rejected", "pending") or not db.review(user["id"], clip_id, body.status):
             raise HTTPException(404, "Клип не найден")
+        measure.mark(clip_id, {"approved": True, "rejected": False}.get(body.status))  # Принять / Отклонить
         return {"ok": True}
 
     # ---------- длинные видео: файл, ссылка, встреча, мероприятие ----------
@@ -1075,6 +1077,7 @@ def create_app(cfg: Config, db: DB, on_change: Callable[[], None] = lambda: None
             raise HTTPException(401)
         return [dict(r) for r in db.optouts()]
 
+    measure_web.mount(app, cfg)  # страница замеров /measure
     return app
 
 
