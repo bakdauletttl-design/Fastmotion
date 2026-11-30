@@ -146,7 +146,7 @@ class Engine:
                              words=json.dumps(rel, ensure_ascii=False), height=min(height or 1080, plan.height),
                              source_id=sid, highlight_id=hid, scenario=sc.id, score=h.score, status="pending",
                              speaker=h.speaker, quote=h.quote, emotion=h.emotion, signals=json.dumps(h.signals, ensure_ascii=False),
-                             stream_at=h.start)
+                             stream_at=h.start, sub_status="ready" if rel else None)
             self.db.add_delivery(clip_id, uid, sid, sent=False)
             measure.moment(sid, clip_id, kind="ai", score=h.score, reason=h.reason, title=h.title, at=h.start)
             self.on_clip(clip_id, uid)

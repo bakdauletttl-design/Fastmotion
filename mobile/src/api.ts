@@ -43,6 +43,11 @@ export type Pricing = {
   events: { id: string; title: string; from_usd: number | null; note: string }[];
 };
 export type Word = [number, number, string];
+export type SubStatus = "none" | "working" | "ready" | "no_speech" | "error" | "off" | "unavailable";
+export type SubStage = "model" | "audio" | "queue" | "speech" | "words";
+export type SubLang = "auto" | "ru" | "en" | "kk";
+export type Subtitles = { id: string; sub_status: SubStatus; sub_stage?: SubStage; sub_lang: string | null; sub_error: string | null; words: Word[];
+                          engine?: { enabled: boolean; installed: boolean; model: string; loaded: boolean; error: string | null } };
 export type Speed = {
   clips: number; moment_to_clip?: number | null; after_moment_end?: number | null; wait_postroll?: number | null;
   cut?: number | null; speech?: number | null; title?: number | null; deliver?: number | null;
@@ -112,6 +117,11 @@ export type Clip = {
   rating: number;
   fav?: boolean;
   words?: Word[];
+  // субтитры: что с распознаванием речи этого клипа (сервер говорит честно, без «пустого успеха»)
+  sub_status?: SubStatus;
+  sub_stage?: SubStage; // что именно сейчас делается, пока sub_status = working
+  sub_lang?: string | null; // ru | en | kk | … — язык, который распознался
+  sub_error?: string | null; // понятный текст: почему нет субтитров
   kind: string;
   created: number;
   duration: number;
@@ -251,9 +261,11 @@ export type Style = {
   // где стоит текст на видео: доли ширины и высоты кадра (центр текста), человек двигает его пальцем
   title_x?: number; title_y?: number; caption_x?: number; caption_y?: number;
   caption_preset?: string; stroke?: boolean; shadow?: boolean; upper?: boolean; anim?: "none" | "pop" | "fade" | "slide"; // вид субтитров
+  caption_size?: number; // размер букв субтитров: 1 = обычный, 0.6..1.6
+  highlight?: boolean; // подсвечивать слово, которое звучит сейчас (по умолчанию да)
 };
 export type EditOptions = Style & { start: number; end: number; vertical: boolean; aspect?: string; quality?: number; extra?: unknown; subtitles: boolean; title?: string | null; words?: Word[] | null };
-export type Part = { clip: string; start: number; end: number };
+export type Part = { clip: string; start: number; end: number; words?: Word[] | null };
 
 export const api = {
   loginGoogle: (id_token: string) => call<Session>("POST", "/auth/google", { id_token }),
@@ -284,6 +296,10 @@ export const api = {
   live: (key: string) => call<LiveInfo>("GET", `/live/${encodeURIComponent(key)}`),
   cut: (key: string, seconds: number, behind: number) =>
     call<Clip>("POST", `/live/${encodeURIComponent(key)}/clip`, { seconds, behind }),
+  /** Субтитры клипа: статус и слова. POST запускает распознавание речи (заново, если уже было). */
+  subtitles: (id: string) => call<Subtitles>("GET", `/clips/${encodeURIComponent(id)}/subtitles`),
+  makeSubtitles: (id: string, language: SubLang = "auto") =>
+    call<Subtitles>("POST", `/clips/${encodeURIComponent(id)}/subtitles`, { language }),
   edit: (id: string, o: EditOptions) => call<Rendered>("POST", `/clips/${encodeURIComponent(id)}/edit`, o),
   sendClip: (id: string, edit?: string) =>
     call<{ ok: boolean }>("POST", `/clips/${encodeURIComponent(id)}/telegram`, { edit: edit ?? null }),

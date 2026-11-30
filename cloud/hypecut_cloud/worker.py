@@ -418,7 +418,10 @@ class ChannelWorker:
         chat = [f"{n}: {m}" for t, n, m in self.messages if trig.at - 12 <= t <= trig.at + 4][-8:]
         chat_clips = len({n.lower() for n, m in around if CLIP_CMD.match(m)})
         # речь стримера: для субтитров в вертикали и для заголовка
-        words = await asyncio.to_thread(enhance.transcribe, out)
+        speech_res = await asyncio.to_thread(enhance.speech.transcribe, out)
+        words = speech_res.words
+        if speech_res.status == "error":
+            log.warning("Субтитры для клипа %s не получились: %s", clip_id, speech_res.error)
         transcript = " ".join(w.text for w in words)
         t_speech = time.time()
         title = await asyncio.to_thread(enhance.make_title, self.source.name.lstrip("@"), transcript,
@@ -437,6 +440,7 @@ class ChannelWorker:
                          messages=json.dumps(chat, ensure_ascii=False), title=title,
                          transcript=transcript or None,
                          words=json.dumps([[w.start, w.end, w.text] for w in words], ensure_ascii=False),
+                         sub_status=speech_res.status, sub_lang=speech_res.language, sub_error=speech_res.error,
                          height=height, trim_start=trim_start, trim_end=trim_end,
                          # очередь на экране «Эфир»: свои клипы сразу приняты, найденные ждут решения
                          status="approved" if only_user is not None else "pending",

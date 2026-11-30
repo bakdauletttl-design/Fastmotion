@@ -65,6 +65,7 @@ const clip = (id: string, channel: string, platform: string, platform_title: str
   stream_at: 9000 - ago, // с какой секунды эфира начинается клип
 });
 
+const demoSubs: Record<string, number> = {}; // когда в демо запустили распознавание речи
 let clips: any[] = [
   clip("d1", "evelone2004", "twitch", "Twitch", L("Эйс через смоук на последних секундах", "Ace through the smoke in the last seconds"), "чат x6", "chat", 300, 1, "pending", 92, 8),
   clip("d2", "evelone2004", "twitch", "Twitch", L("Чат не поверил, что это сработало", "Chat could not believe it worked"), "звук +9 dB", "audio", 1500, 2, "pending", 81, 3),
@@ -315,6 +316,16 @@ export async function demoCall(method: string, path: string, body: any): Promise
   if (p.endsWith("/comments") && method === "GET")
     return COMMENTS.map((text, i) => ({ id: `c${i}`, author: ["kira", "xd_maks", "pro100", "aidana", "timur", "zhan"][i], text, created: now() - i * 900, likes: 40 - i * 6 }));
   if (p.endsWith("/comments")) return { id: `c${Date.now()}`, author: "demo", text: body.text, created: now(), likes: 0 };
+  if (p.startsWith("/clips/") && p.endsWith("/subtitles")) {
+    // демо: распознавание «идёт» пару секунд, потом слова клипа
+    const id = decodeURIComponent(p.split("/")[2]);
+    const cl = clips.find((x) => x.id === id);
+    if (method === "POST") demoSubs[id] = Date.now();
+    const busy = demoSubs[id] && Date.now() - demoSubs[id] < 2500;
+    const words = cl?.words ?? [];
+    return { id, sub_status: busy ? "working" : words.length ? "ready" : "no_speech", sub_stage: busy ? "speech" : undefined,
+             sub_lang: "ru", sub_error: null, words };
+  }
   if (p.endsWith("/edit") || p === "/highlights") {
     await wait(1800);
     return { id: "demo", video: body?.vertical === false ? "demo/clip.mp4" : "demo/clip_9x16.mp4", duration: 12 };

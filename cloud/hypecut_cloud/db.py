@@ -232,10 +232,13 @@ class DB:
         types = {"trim_start": "REAL DEFAULT 0", "trim_end": "REAL DEFAULT 0", "height": "INTEGER",
                  "fav": "INTEGER DEFAULT 0", "score": "INTEGER", "stream_at": "REAL", "viewer_clips": "INTEGER", "paused": "INTEGER DEFAULT 0",
                  "clip_before": "REAL", "clip_after": "REAL"}
+        # субтитры: статус распознавания речи (ready | no_speech | working | error | off | unavailable), язык, ошибка
+        types.update({"sub_status": "TEXT", "sub_lang": "TEXT", "sub_error": "TEXT"})
         for table, cols in (("clips", ("title", "transcript", "words", "height", "trim_start", "trim_end",
                                        # клипы из длинных видео: откуда и почему AI выбрал момент
                                        "source_id", "highlight_id", "scenario", "score", "status", "speaker",
-                                       "quote", "emotion", "signals", "stream_at", "cam", "viewer_clips")),
+                                       "quote", "emotion", "signals", "stream_at", "cam", "viewer_clips",
+                                       "sub_status", "sub_lang", "sub_error")),
                             ("users", ("lang", "clip_before", "clip_after")), ("deliveries", ("fav",)),
                             # запас клипа по кнопке «Клип»: секунды до и после нажатия (у канала своя настройка)
                             ("follows", ("paused", "clip_before", "clip_after"))):

@@ -3,7 +3,7 @@
 import { File, Paths } from "expo-file-system";
 import { useEffect, useState } from "react";
 import { Platform } from "react-native";
-import { Clip, Style } from "./api";
+import { Clip, Style, Word } from "./api";
 
 export type Aspect = "9:16" | "16:9" | "1:1" | "4:5" | "3:4" | "4:3" | "5:4";
 /** Кусок клипа на ленте. Куски идут друг за другом. */
@@ -39,7 +39,8 @@ export type Project = {
   rotate: number; fit: "fill" | "fit"; keys: Key[]; denoise: boolean; fps: 30 | 60;
   layout: LayoutId; regions: { cam: Rect; game: Rect; chat: Rect };
   crop: { l: number; t: number; r: number; b: number }; // сколько срезано с каждого края видео, в долях
-  captions?: Record<string, { start: number; end: number; text: string }[]>; // исправленные субтитры по клипам
+  captions?: Record<string, { start: number; end: number; text: string }[]>; // старые проекты: исправленные фразы (без таймингов слов)
+  subs?: Record<string, Word[]>; // исправленные субтитры по клипам: каждое слово со своим временем (секунды клипа)
   exports: Export[];
 };
 
@@ -76,7 +77,22 @@ const DEFAULTS = () => ({ crop: { l: 0, t: 0, r: 0, b: 0 }, rotate: 0, fit: "fil
 /** Старые проекты без новых полей открываются как раньше. */
 export const fixProject = (p: Project): Project => ({
   ...DEFAULTS(), ...p, regions: { ...REGIONS(), ...(p.segs[0]?.clip.cam ? { cam: p.segs[0].clip.cam } : null), ...(p.regions ?? {}) },
+  subs: p.subs ?? legacySubs(p.captions),
 });
+
+/** Старые исправления фразами -> слова: время фразы делим поровну между её словами. */
+function legacySubs(caps: Project["captions"]): Project["subs"] {
+  if (!caps) return undefined;
+  const out: Record<string, Word[]> = {};
+  for (const [id, list] of Object.entries(caps)) {
+    out[id] = list.flatMap((ch) => {
+      const parts = ch.text.split(/\s+/).filter(Boolean);
+      const step = (ch.end - ch.start) / Math.max(parts.length, 1);
+      return parts.map((t, i) => [+(ch.start + i * step).toFixed(2), +(ch.start + (i + 1) * step).toFixed(2), t] as Word);
+    });
+  }
+  return out;
+}
 
 /** Мой шаблон: оформление, которое можно применить к любому клипу. */
 export type Preset = { id: string; name: string; aspect: Aspect; layout: LayoutId; regions: Project["regions"]; style: Style; subtitles: boolean };
